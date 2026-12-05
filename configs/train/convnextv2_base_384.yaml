@@ -1,0 +1,9 @@
+# ConvNeXt V2 Base, ImageNet-22k. Strong CNN baseline. ~16 GB GPU: batch 16 + checkpointing.
+name: convnextv2_base_384
+model: convnextv2_base.fcmae_ft_in22k_in1k_384
+img_size: 384
+batch_size: 16
+grad_accum: 2
+grad_checkpointing: true
+lr: 1.0e-4
+drop_path: 0.3

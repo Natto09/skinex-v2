@@ -1,0 +1,9 @@
+# EfficientNetV2-M, ImageNet-21k. Different family -> adds diversity to the ensemble.
+name: effnetv2_m_384
+model: tf_efficientnetv2_m.in21k_ft_in1k
+img_size: 384
+batch_size: 16
+grad_accum: 2
+grad_checkpointing: true
+lr: 2.0e-4
+drop_path: 0.2

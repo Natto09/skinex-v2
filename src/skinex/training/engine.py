@@ -1,0 +1,244 @@
+"""Training loop: multi-GPU (torchrun), bf16, EMA, checkpoint every epoch, auto-resume,
+warm-start from the champion, early stopping, and predictions saved at the end."""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import random
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Dict, List
+
+import numpy as np
+import torch
+import torch.distributed as dist
+from timm.utils import ModelEmaV3
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader, DistributedSampler
+
+from skinex.data.dataset import (SkinDataset, class_weights, eval_transform, load_split,
+                                 select, train_transform)
+from skinex.data.taxonomy import CLASSES
+from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
+from skinex.training.config import TrainConfig
+from skinex.training.metrics import compute_metrics, preds_to_frame, selection_score, summary_table
+
+PARTS_TO_PREDICT = ["val", "test", "external_test"]
+
+
+# ----------------------------------------------------------------------------- setup
+def _dist_info():
+    if "WORLD_SIZE" in os.environ and int(os.environ["WORLD_SIZE"]) > 1:
+        if not dist.is_initialized():
+            # long timeout: rank 0 alone runs validation / final TTA predictions meanwhile
+            dist.init_process_group("nccl" if torch.cuda.is_available() else "gloo",
+                                    timeout=timedelta(hours=3))
+        return dist.get_rank(), dist.get_world_size(), int(os.environ.get("LOCAL_RANK", 0))
+    return 0, 1, 0
+
+
+def _seed(s: int) -> None:
+    random.seed(s)
+    np.random.seed(s)
+    torch.manual_seed(s)
+
+
+def _autocast(device: torch.device):
+    if device.type == "cuda":
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        return torch.autocast("cuda", dtype=dtype)
+    return torch.autocast("cpu", enabled=False)
+
+
+def _unwrap(m):
+    return m.module if isinstance(m, DDP) else m
+
+
+# ----------------------------------------------------------------------------- predict
+@torch.no_grad()
+def predict(model, loader, device, tta: List[str]) -> np.ndarray:
+    model.eval()
+    out = []
+    for x, _, _ in loader:
+        x = x.to(device, non_blocking=True)
+        acc = 0
+        for view in tta:
+            xv = {"none": x, "hflip": x.flip(3), "vflip": x.flip(2), "hvflip": x.flip(2).flip(3)}[view]
+            with _autocast(device):
+                acc = acc + torch.softmax(model(xv).float(), 1)
+        out.append((acc / len(tta)).cpu().numpy())
+    return np.concatenate(out) if out else np.zeros((0, len(CLASSES)))
+
+
+def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, device, mean,
+                     std) -> Dict:
+    """Write preds_<part>.csv + metrics_<part>.json for val / test / external_test."""
+    results = {}
+    tf = eval_transform(cfg.img_size, mean, std)
+    for part in PARTS_TO_PREDICT:
+        df = select(df_all, part, cfg.val_fold)
+        if df.empty:
+            continue
+        loader = DataLoader(SkinDataset(df, root, tf), batch_size=cfg.batch_size * 2,
+                            num_workers=cfg.num_workers, pin_memory=device.type == "cuda")
+        probs = predict(model, loader, device, cfg.tta)
+        preds_to_frame(df, probs).to_csv(run / f"preds_{part}.csv", index=False)
+        m = compute_metrics(df.y.values, probs, df.skin_group.values)
+        (run / f"metrics_{part}.json").write_text(json.dumps(m, indent=1))
+        results[part] = m
+    return results
+
+
+# ----------------------------------------------------------------------------- train
+def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
+    rank, world, local = _dist_info()
+    device = torch.device(f"cuda:{local}" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+    _seed(cfg.seed + rank)
+    main = rank == 0
+    run = root / cfg.run_dir
+    if main:
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "config.json").write_text(json.dumps(cfg.to_dict(), indent=1))
+
+    def log(msg: str) -> None:
+        if main:
+            print(msg, flush=True)
+
+    # data
+    df_all = load_split(cfg.split, root)
+    tr = select(df_all, "train", cfg.val_fold)
+    va = select(df_all, "val", cfg.val_fold)
+    if cfg.max_train_images and len(tr) > cfg.max_train_images:
+        tr = tr.sample(cfg.max_train_images, random_state=cfg.seed).reset_index(drop=True)
+    log(f"train {len(tr):,} | val {len(va):,} | world {world} | device {device}")
+
+    # model
+    model = create_model(cfg.model, cfg.pretrained, cfg.drop_path, cfg.img_size,
+                         cfg.grad_checkpointing)
+    mean, std = data_stats(model)
+    last, best = run / "last.pt", run / "best.pt"
+    resume = last.exists() and not fresh
+    if cfg.init_from and not resume:
+        for note in load_checkpoint_weights(model, str(root / cfg.init_from)):
+            log(f"warm-start: {note}")
+        log(f"warm-started from {cfg.init_from}")
+    model.to(device)
+    ema = ModelEmaV3(model, decay=cfg.ema_decay)
+    ddp_model = DDP(model, device_ids=[local] if device.type == "cuda" else None) if world > 1 else model
+
+    train_ds = SkinDataset(tr, root, train_transform(cfg.img_size, mean, std))
+    sampler = DistributedSampler(train_ds, shuffle=True, seed=cfg.seed) if world > 1 else None
+    train_dl = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=sampler is None,
+                          sampler=sampler, num_workers=cfg.num_workers, drop_last=True,
+                          pin_memory=device.type == "cuda", persistent_workers=cfg.num_workers > 0)
+    val_dl = DataLoader(SkinDataset(va, root, eval_transform(cfg.img_size, mean, std)),
+                        batch_size=cfg.batch_size * 2, num_workers=cfg.num_workers,
+                        pin_memory=device.type == "cuda")
+    if len(train_dl) == 0:
+        raise ValueError("training set smaller than one batch — lower batch_size")
+
+    weights = class_weights(tr.y.values, cfg.class_weight_power, device=device)
+    log("class weights: " + ", ".join(f"{c}={w:.2f}" for c, w in zip(CLASSES, weights.tolist())))
+    loss_fn = torch.nn.CrossEntropyLoss(weight=weights, label_smoothing=cfg.label_smoothing)
+
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    steps_per_epoch = math.ceil(len(train_dl) / cfg.grad_accum)
+    total = steps_per_epoch * cfg.epochs
+    warm = int(steps_per_epoch * cfg.warmup_epochs)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: (s + 1) / max(1, warm) if s < warm
+        else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(1, total - warm))))
+
+    start, best_score, bad_epochs = 0, -1.0, 0
+    if resume:
+        ck = torch.load(last, map_location="cpu", weights_only=True)
+        model.load_state_dict(ck["model"])
+        ema.module.load_state_dict(ck["ema"])
+        opt.load_state_dict(ck["optimizer"])
+        sched.load_state_dict(ck["scheduler"])
+        start, best_score, bad_epochs = ck["epoch"] + 1, ck["best_score"], ck["bad_epochs"]
+        log(f"resumed from epoch {start} (best val score {best_score:.4f})")
+
+    history = run / "history.jsonl"
+    for epoch in range(start, cfg.epochs):
+        if bad_epochs >= cfg.patience:
+            log(f"early stop: no improvement for {cfg.patience} epochs")
+            break
+        t0 = time.time()
+        ddp_model.train()
+        if sampler is not None:
+            sampler.set_epoch(epoch)
+        running, n_seen = 0.0, 0
+        opt.zero_grad(set_to_none=True)
+        for step, (x, y, _) in enumerate(train_dl):
+            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+            sync = (step + 1) % cfg.grad_accum == 0 or step + 1 == len(train_dl)
+            # only all-reduce gradients on the micro-step that updates the weights
+            ctx = ddp_model.no_sync() if world > 1 and not sync else contextlib.nullcontext()
+            with ctx:
+                with _autocast(device):
+                    loss = loss_fn(ddp_model(x).float(), y) / cfg.grad_accum
+                loss.backward()
+            if sync:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+                sched.step()
+                ema.update(model)
+            running += loss.item() * cfg.grad_accum * len(y)
+            n_seen += len(y)
+
+        # validation on rank 0 with the EMA weights (the ones we keep)
+        score = None
+        if main:
+            probs = predict(ema.module, val_dl, device, ["none"])
+            m = compute_metrics(va.y.values, probs, va.skin_group.values)
+            score = selection_score(m)
+            improved = score > best_score
+            if improved:
+                best_score, bad_epochs = score, 0
+            else:
+                bad_epochs += 1
+            rec = {"epoch": epoch, "train_loss": running / max(1, n_seen), "val_score": score,
+                   "val_balanced_acc": m["balanced_accuracy"],
+                   "val_malignant_sens": m["malignant"]["sensitivity"],
+                   "lr": sched.get_last_lr()[0], "minutes": (time.time() - t0) / 60}
+            with history.open("a") as f:
+                f.write(json.dumps(rec) + "\n")
+            log(f"epoch {epoch:3d}  loss {rec['train_loss']:.4f}  val bal-acc "
+                f"{100 * (m['balanced_accuracy'] or 0):.1f}%  mal-sens "
+                f"{100 * (m['malignant']['sensitivity'] or 0):.1f}%  score {score:.4f}"
+                f"{'  *best*' if improved else ''}  ({rec['minutes']:.1f} min)")
+            ck = {"model": model.state_dict(), "ema": ema.module.state_dict(),
+                  "optimizer": opt.state_dict(), "scheduler": sched.state_dict(),
+                  "epoch": epoch, "best_score": best_score, "bad_epochs": bad_epochs,
+                  "config": cfg.to_dict(), "classes": CLASSES}
+            torch.save(ck, run / "last.tmp")
+            os.replace(run / "last.tmp", last)
+            if improved:
+                torch.save({"ema": ema.module.state_dict(), "config": cfg.to_dict(),
+                            "classes": CLASSES, "epoch": epoch, "val_score": score}, best)
+        if world > 1:  # share early-stop state so every rank stops together
+            t = torch.tensor([bad_epochs], device=device)
+            dist.broadcast(t, 0)
+            bad_epochs = int(t.item())
+
+    results = {}
+    if main:
+        log("predicting val / test / external with the best checkpoint (TTA) ...")
+        final = create_model(cfg.model, False, 0.0, cfg.img_size).to(device)
+        final.load_state_dict(torch.load(best, map_location="cpu", weights_only=True)["ema"])
+        results = save_predictions(cfg, final, df_all, root, run, device, mean, std)
+        for part, m in results.items():
+            log(f"\n### {part}\n{summary_table(m)}")
+    if world > 1:
+        dist.barrier()
+        dist.destroy_process_group()
+    return results

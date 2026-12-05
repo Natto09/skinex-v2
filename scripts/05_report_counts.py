@@ -80,6 +80,7 @@ def main() -> None:
 
     text = "\n".join(out)
     dest = ROOT / "docs/results/dataset_counts.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(text, encoding="utf-8")
     print(text)
     print(f"\n-> {dest}")

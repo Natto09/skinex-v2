@@ -1,0 +1,138 @@
+"""Training pipeline tests on CPU with a tiny random model and fake images.
+
+    pytest -q tests/test_training.py
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from PIL import Image
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("timm")
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
+
+from skinex.data.dataset import class_weights  # noqa: E402
+from skinex.data.taxonomy import CLASSES  # noqa: E402
+from skinex.training.ensemble import greedy_select  # noqa: E402
+from skinex.training.metrics import compute_metrics  # noqa: E402
+from skinex.training.registry import compare  # noqa: E402
+
+
+# ----------------------------------------------------------------------------- unit
+def test_metrics_basic():
+    y = np.array([0, 0, 5, 5])                     # MEL, MEL, NV, NV
+    p = np.zeros((4, len(CLASSES)))
+    p[[0, 1, 2, 3], [0, 5, 5, 5]] = 1              # one melanoma missed
+    m = compute_metrics(y, p, ["dark(V-VI)"] * 2 + ["light(I-II)"] * 2)
+    assert m["per_class"]["MEL"]["sensitivity"] == 0.5
+    assert m["per_class"]["NV"]["sensitivity"] == 1.0
+    assert m["balanced_accuracy"] == 0.75          # absent classes are not averaged in
+    assert m["malignant"]["sensitivity"] == 0.5
+    assert m["by_skin_group"]["dark(V-VI)"]["malignant_sensitivity"] == 0.5
+
+
+def test_class_weights():
+    w = class_weights([0, 0, 0, 0, 1], power=1.0, n_classes=3)
+    assert w[2] == 0 and w[1] > w[0] and abs(w[:2].mean() - 1) < 1e-6
+
+
+def test_greedy_ensemble_prefers_complementary_models():
+    y = np.array([0, 1, 2, 3])
+    good = np.eye(len(CLASSES))[[0, 1, 2, 9]] * 0.6 + 0.04   # wrong on the last image
+    other = np.eye(len(CLASSES))[[9, 9, 9, 3]] * 0.9 + 0.01  # only right on the last
+    bad = np.full((4, len(CLASSES)), 0.1)
+    w, trace = greedy_select(y, {"good": good, "other": other, "bad": bad})
+    assert trace[0][0] == "good" and "bad" not in w
+
+
+def test_champion_gate():
+    base = {"balanced_accuracy": 0.80, "malignant": {"sensitivity": 0.90},
+            "by_skin_group": {"dark(V-VI)": {"n": 100, "balanced_accuracy": 0.70}}}
+    better = {"balanced_accuracy": 0.82, "malignant": {"sensitivity": 0.91},
+              "by_skin_group": {"dark(V-VI)": {"n": 100, "balanced_accuracy": 0.71}}}
+    unfair = {**better, "by_skin_group": {"dark(V-VI)": {"n": 100, "balanced_accuracy": 0.60}}}
+    assert compare(better, None)[0]
+    assert compare(better, base)[0]
+    assert not compare(unfair, base)[0]          # better overall, worse on dark skin
+    assert not compare(base, better)[0]
+
+
+# ----------------------------------------------------------------------------- e2e
+@pytest.fixture(scope="module")
+def project(tmp_path_factory):
+    root = tmp_path_factory.mktemp("proj")
+    for d in ("scripts", "src", "configs"):
+        shutil.copytree(REPO / d, root / d)
+    img = root / "data/img"
+    img.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    rows = []
+    labels = ["MEL", "NV", "BCC", "BKL"]
+    for i in range(96):
+        lab = labels[i % 4]
+        colour = np.array([40 * (labels.index(lab) + 1), 80, 120], dtype=np.uint8)
+        arr = np.clip(rng.normal(0, 20, (64, 64, 3)) + colour, 0, 255).astype(np.uint8)
+        Image.fromarray(arr).save(img / f"{i}.jpg")
+        split = "test" if i >= 80 else "train"
+        rows.append({"path": f"data/img/{i}.jpg", "label": lab, "group_id": i,
+                     "skin_group": ["light(I-II)", "dark(V-VI)"][i % 2],
+                     "split": split, "fold": -1 if split == "test" else (i // 4) % 4})
+    (root / "data/splits").mkdir()
+    pd.DataFrame(rows).to_csv(root / "data/splits/split_v1.csv", index=False)
+    return root
+
+
+def _run(root, *args):
+    r = subprocess.run([sys.executable, *args], cwd=root, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    return r.stdout
+
+
+def test_train_resume_warmstart_ensemble_promote(project):
+    root = project
+    cfg = "configs/train/smoke.yaml"
+    out = _run(root, "scripts/train.py", "--config", cfg)
+    run = root / "outputs/runs/smoke"
+    for f in ("last.pt", "best.pt", "preds_val.csv", "preds_test.csv", "metrics_test.json"):
+        assert (run / f).exists(), f
+    assert len((run / "history.jsonl").read_text().splitlines()) == 2
+
+    # resume: asking for 3 epochs continues at epoch 2 instead of starting over
+    out = _run(root, "scripts/train.py", "--config", cfg, "--set", "epochs=3")
+    assert "resumed from epoch 2" in out
+    assert len((run / "history.jsonl").read_text().splitlines()) == 3
+
+    # warm-start a second model from a champion whose class list is in another order
+    ck = torch.load(run / "best.pt", weights_only=False)
+    order = list(reversed(CLASSES))
+    for k in [k for k in ck["ema"] if k.startswith("fc")]:
+        ck["ema"][k] = ck["ema"][k][[CLASSES.index(c) for c in order]]
+    ck["classes"] = order
+    torch.save(ck, root / "old_champion.pt")
+    out = _run(root, "scripts/train.py", "--config", cfg, "--set", "name=smoke_ws",
+               "--set", "init_from=old_champion.pt", "--set", "seed=7")
+    assert "warm-started from old_champion.pt" in out
+
+    # ensemble selection over both runs, then the champion gate
+    _run(root, "scripts/select_ensemble.py", "--name", "ens")
+    ens = root / "outputs/ensembles/ens"
+    assert json.loads((ens / "weights.json").read_text())
+    assert (ens / "preds_test.csv").exists()
+    assert "Best combination" in (root / "docs/results/experiments.md").read_text()
+
+    _run(root, "scripts/promote.py", "outputs/ensembles/ens")          # first -> champion
+    assert (root / "outputs/registry/champion.json").exists()
+    r = subprocess.run([sys.executable, "scripts/promote.py", "outputs/ensembles/ens"],
+                       cwd=root, capture_output=True, text=True)
+    assert r.returncode == 1 and "REJECTED" in r.stdout                # not strictly better
+    assert "champion" in (root / "docs/results/model_history.md").read_text()

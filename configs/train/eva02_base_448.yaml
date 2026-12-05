@@ -1,0 +1,9 @@
+# EVA-02 Base (ViT), MIM + ImageNet-22k. Top ImageNet ViT at this size.
+name: eva02_base_448
+model: eva02_base_patch14_448.mim_in22k_ft_in22k_in1k
+img_size: 448
+batch_size: 12
+grad_accum: 3
+grad_checkpointing: true
+lr: 5.0e-5
+drop_path: 0.2

@@ -1,0 +1,9 @@
+# DINOv2 ViT-B/14 (self-supervised on 142M images): robust features, good for new skin types / cameras.
+name: dinov2_vitb_392
+model: vit_base_patch14_reg4_dinov2.lvd142m
+img_size: 392
+batch_size: 16
+grad_accum: 2
+grad_checkpointing: true
+lr: 3.0e-5
+drop_path: 0.2

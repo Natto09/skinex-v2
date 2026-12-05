@@ -1,0 +1,11 @@
+# Tiny CPU config used by the tests (random weights, fake images).
+name: smoke
+model: resnet18
+pretrained: false
+img_size: 64
+batch_size: 8
+epochs: 2
+warmup_epochs: 0.5
+num_workers: 0
+ema_decay: 0.9
+tta: [none, hflip]
