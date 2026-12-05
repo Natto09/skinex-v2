@@ -1,0 +1,21 @@
+# ข้อมูลภาพ (ใหญ่มาก ห้ามขึ้น git)
+data/**
+!data/**/.gitkeep
+# ผลเทรน / โมเดล
+outputs/**
+!outputs/**/.gitkeep
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.joblib
+# Python
+venv*/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# อื่นๆ
+*.tar.gz
+*.zip
+.env
