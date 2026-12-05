@@ -16,7 +16,8 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from skinex.data.taxonomy import CLASSES, map_isic  # noqa: E402
+from skinex.data.dedup import near_duplicate_pairs  # noqa: E402
+from skinex.data.taxonomy import CLASSES, map_ddi, map_isic  # noqa: E402
 
 
 def _img(path: Path, seed: int) -> None:
@@ -30,6 +31,19 @@ def test_taxonomy_basics():
                     "Melanoma Invasive") == "MEL"
     assert map_isic("Indeterminate", "Indeterminate melanocytic proliferations") is None
     assert len(CLASSES) == 10
+
+
+def test_ddi_mapping():
+    assert map_ddi("melanocytic-nevi", False) == "NV"
+    assert map_ddi("lentigo-maligna", True) == "MEL"
+    assert map_ddi("keratoacanthoma", True) == "SCC"
+    assert map_ddi("solar-lentigo", False) == "BKL"
+    assert map_ddi("verruca-vulgaris", False) == "OBEN"
+
+
+def test_near_duplicates():
+    h = [0x0123456789ABCDEF, 0x0123456789ABCDEF ^ 0b1011, 0xFFFF0000FFFF0000, None]
+    assert list(near_duplicate_pairs(h, max_dist=4)) == [(0, 1)]
 
 
 def test_pipeline(tmp_path):
@@ -80,6 +94,12 @@ def test_pipeline(tmp_path):
         assert r.returncode == 0, r.stdout + r.stderr
 
     man = pd.read_csv(root / "data/processed/manifest.csv")
+    # re-run uses the hash cache and must give the same groups (cache read back as text)
+    r = subprocess.run(f"{py} scripts/04_build_manifest.py --workers 2", shell=True, cwd=root,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    again = pd.read_csv(root / "data/processed/manifest.csv")
+    assert list(again.group_id) == list(man.group_id) and again.phash.notna().all()
     rem = pd.read_csv(root / "data/processed/duplicates_removed.csv")
     assert "ISIC_0000900" not in set(man.source_id)          # exact duplicate removed
     assert not {"ISIC_0000003", "ISIC_0000901"} & set(man.source_id)  # label conflict dropped

@@ -16,8 +16,13 @@ python scripts/02_isic_download.py --workers 16
 
 echo "== 3/6 extra datasets =="
 python scripts/03_external_datasets.py fitzpatrick17k || echo "fitzpatrick17k failed — continuing"
-[ -d data/raw/pad_ufes_20 ] && python scripts/03_external_datasets.py pad_ufes_20 || echo "PAD-UFES-20 not downloaded yet — skipped"
-[ -d data/raw/ddi ]         && python scripts/03_external_datasets.py ddi         || echo "DDI not downloaded yet — skipped"
+for ds in pad_ufes_20 ddi; do
+  if [ -d "data/raw/$ds" ]; then
+    python scripts/03_external_datasets.py "$ds" || echo "!! $ds import FAILED — see the error above"
+  else
+    echo "$ds not downloaded yet — skipped"
+  fi
+done
 
 echo "== 4/6 merge + remove duplicates =="
 python scripts/04_build_manifest.py --workers 16

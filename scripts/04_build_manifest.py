@@ -52,7 +52,7 @@ def load_isic() -> pd.DataFrame:
         "age": m.get("age_approx"), "sex": m.get("sex"), "site": m.get("anatom_site_general"),
         "acral": acral.str.contains("acral", case=False),
         "lesion_id": m.get("lesion_id"), "patient_id": m.get("patient_id"),
-        "image_type": m.get("image_type"), "year": m.get("challenge_year"),
+        "image_type": m.get("image_type"), "year": pd.to_numeric(m.get("challenge_year"), errors="coerce").astype("Int64"),
         "confirm_type": m.get("diagnosis_confirm_type"), "role": "train",
     })
 
@@ -75,7 +75,7 @@ def main() -> None:
 
     # ---- hashes (cached)
     cache_f = PROC / "hash_cache.csv"
-    cache = pd.read_csv(cache_f) if cache_f.exists() else pd.DataFrame(columns=["path", "md5", "phash"])
+    cache = pd.read_csv(cache_f, dtype=str) if cache_f.exists() else pd.DataFrame(columns=["path", "md5", "phash"])
     known = dict(zip(cache.path, zip(cache.md5, cache.phash)))
     todo = [p for p in df.path if p not in known]
     print(f"hashing {len(todo):,} new images ...")

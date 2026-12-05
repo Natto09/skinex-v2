@@ -127,10 +127,12 @@ def map_fitz17k(label: str, three_partition: str) -> Optional[str]:
 
 # --------------------------------------------------------------------------- DDI
 # DDI is external-test only. Its "disease" strings are free text, so map by keyword.
-_DDI_KEYWORDS = [
-    ("melanoma", "MEL"), ("basal-cell", "BCC"), ("basal cell", "BCC"),
-    ("squamous", "SCC"), ("actinic", "AK"), ("seborrheic", "BKL"),
-    ("nevus", "NV"), ("dermatofibroma", "DF"), ("hemangioma", "VASC"),
+_DDI_KEYWORDS = [  # DDI writes names like "melanocytic-nevi"; order matters
+    ("melanoma", "MEL"), ("lentigo-maligna", "MEL"), ("lentigo maligna", "MEL"),
+    ("basal-cell", "BCC"), ("basal cell", "BCC"),
+    ("squamous", "SCC"), ("keratoacanthoma", "SCC"),
+    ("actinic", "AK"), ("seborrheic", "BKL"), ("solar-lentigo", "BKL"), ("solar lentigo", "BKL"),
+    ("nevus", "NV"), ("nevi", "NV"), ("dermatofibroma", "DF"), ("hemangioma", "VASC"),
     ("pyogenic", "VASC"), ("angioma", "VASC"),
 ]
 

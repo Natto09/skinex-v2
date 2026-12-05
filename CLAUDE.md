@@ -1,0 +1,47 @@
+# SKINEX v2 — rules for working on this project
+
+## Workflow (always, even when not asked)
+
+1. **Before starting:** say what you will do and give 2–3 approaches with pros and
+   cons. Agree on one approach before writing code. For bigger work, start in plan mode.
+2. **While working:** work in small steps, and add or update tests that check each
+   step still works (`pytest -q tests/`).
+3. **After each finished part, before handing code over or pushing:**
+   1. `/code-review high --fix` — find and fix bugs
+   2. `/simplify` — clean up and simplify
+   3. a security check (`/security-review` or the same checks by hand: untrusted
+      input, downloads, paths, secrets, dependencies)
+   4. run the tests again, then commit and push
+4. **Keep this file up to date:** when a new project rule or decision is made,
+   add it here, so the project keeps one direction.
+
+## Project rules
+
+* **Honest results only.**
+  * Never report a score that could be inflated by leakage.
+  * Always de-duplicate (`scripts/04_build_manifest.py`) and split by lesion,
+    patient and near-duplicate group (`scripts/06_make_splits.py`).
+* **Frozen test sets.**
+  * `data/splits/split_v1.csv` is never regenerated.
+  * External test sets (`role == external_test`, e.g. DDI) are never used for
+    training, tuning or model selection.
+* **Report what matters clinically:**
+  * per-class sensitivity and specificity
+  * malignant-vs-benign sensitivity
+  * balanced accuracy
+  * results split by skin type (Fitzpatrick I–II / III–IV / V–VI)
+  * results on each external dataset
+* **One improving model.** New versions warm-start from the current champion and
+  are accepted only if they beat it on the frozen tests. No skin-type group may get
+  worse. See `docs/design/continual_training.md`.
+* **No offline augmentation to disk.** Augment on the fly during training.
+* **Wording.** SKINEX is a screening aid and research prototype. It does not
+  diagnose, prescribe or replace a doctor; results are for a doctor to review.
+* **Data and weights never go into git:** `data/`, `outputs/`, `*.pth`, venv.
+  Put large weights in GitHub Releases or Hugging Face.
+* **Code runs on the school HPC:**
+  * Python 3.9+ compatible
+  * every long step is resumable
+  * long jobs run with `nohup ... &` and write logs to `outputs/logs/`
+* **10 classes:** defined only in `src/skinex/data/taxonomy.py`. Change them there,
+  nowhere else.

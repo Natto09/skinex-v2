@@ -37,6 +37,8 @@ def main() -> None:
     if not m.exists():
         sys.exit("run scripts/04_build_manifest.py first")
     df = pd.read_csv(m, low_memory=False)
+    if "year" in df:
+        df["year"] = pd.to_numeric(df.year, errors="coerce").astype("Int64")
     df["label"] = pd.Categorical(df.label, CLASSES)
     tr = df[df.role == "train"]
     ext = df[df.role == "external_test"]

@@ -20,6 +20,9 @@ from concurrent.futures import ProcessPoolExecutor
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 
+MAX_BUCKET = 5000
+
+
 class UnionFind:
     def __init__(self) -> None:
         self.p: Dict[object, object] = {}
@@ -71,8 +74,12 @@ def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4) -> 
             width = 64 - shift if c == n_chunks - 1 else bits
             buckets[(c, (h >> shift) & ((1 << width) - 1))].append(i)
     seen = set()
+    big = [len(v) for v in buckets.values() if len(v) > MAX_BUCKET]
+    if big:
+        print(f"warning: {len(big)} pHash buckets with > {MAX_BUCKET} images were not compared "
+              f"({sum(big):,} entries); near-duplicates that only share those buckets are missed")
     for idx in buckets.values():
-        if len(idx) < 2 or len(idx) > 5000:  # giant bucket = near-blank images; skip
+        if len(idx) < 2 or len(idx) > MAX_BUCKET:  # giant bucket = near-blank images
             continue
         for a in range(len(idx)):
             ha = hashes[idx[a]]

@@ -149,8 +149,5 @@ if __name__ == "__main__":
     ap.add_argument("dataset", choices=["pad_ufes_20", "fitzpatrick17k", "ddi"])
     ap.add_argument("--workers", type=int, default=16)
     a = ap.parse_args()
-    if a.dataset == "fitzpatrick17k":
-        fitzpatrick17k(a.workers)
-    else:
-        (RAW / a.dataset).mkdir(parents=True, exist_ok=True)
-        globals()[a.dataset]()
+    {"pad_ufes_20": pad_ufes_20, "ddi": ddi,
+     "fitzpatrick17k": lambda: fitzpatrick17k(a.workers)}[a.dataset]()

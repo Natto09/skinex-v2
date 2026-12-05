@@ -34,7 +34,7 @@ import pandas as pd  # noqa: E402
 from skinex.data.isic_api import IsicClient, dump_collection  # noqa: E402
 from skinex.data.taxonomy import fitzpatrick_group, map_isic  # noqa: E402
 
-DEFAULT_EXCLUDE = r"(?i)slice[- ]?3d|2024|\btbp\b|total[- ]body|3d"
+DEFAULT_EXCLUDE = r"(?i)slice[- ]?3d|\btbp\b|total[- ]body"  # TBP tiles; step 2 also filters image_type
 
 SOURCE_PATTERNS = [  # first match wins, checked against collection names
     ("HAM10000", r"(?i)ham ?10000"),
@@ -79,22 +79,18 @@ def main() -> None:
 
     use = cdf[cdf.use]
     membership = defaultdict(set)
+    records = {}  # one row per image, even if it is in several collections
     for _, c in use.iterrows():
         f = out / "meta" / f"collection_{c.id}.jsonl"
         print(f"[{c.id}] {c['name']}  ({c.n_images} images)")
         dump_collection(client, int(c.id), f)
         with f.open() as fh:
             for line in fh:
-                membership[json.loads(line)["isic_id"]].add(int(c.id))
-
-    # merge: one row per image
-    names = dict(zip(cdf.id, cdf.name))
-    records = {}
-    for _, c in use.iterrows():
-        with (out / "meta" / f"collection_{c.id}.jsonl").open() as fh:
-            for line in fh:
                 r = json.loads(line)
+                membership[r["isic_id"]].add(int(c.id))
                 records.setdefault(r["isic_id"], r)
+
+    names = dict(zip(cdf.id, cdf.name))
     df = pd.DataFrame.from_records(list(records.values()))
 
     def years(iid):
