@@ -11,3 +11,4 @@ imagehash
 matplotlib
 tqdm
 pyyaml
+requests
