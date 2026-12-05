@@ -1,0 +1,121 @@
+"""Find exact and near-duplicate images across all datasets.
+
+Why this matters: v1 reached high test accuracy partly because copies (or rotated /
+re-compressed versions) of the same lesion were in both train and test. Here every
+image gets a `group_id`; all images of one group (same lesion, same patient, or
+visually near-identical) always go to the SAME split.
+
+Method
+  * md5 of decoded pixels  -> exact duplicates
+  * 64-bit perceptual hash (pHash) -> near duplicates, Hamming distance <= max_dist.
+    Search uses the pigeonhole trick: split the 64 bits into (max_dist+1) chunks;
+    two hashes within max_dist bits must agree exactly on at least one chunk,
+    so we only compare images that share a chunk (fast even for 100k+ images).
+"""
+from __future__ import annotations
+
+import hashlib
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+
+class UnionFind:
+    def __init__(self) -> None:
+        self.p: Dict[object, object] = {}
+
+    def find(self, x):
+        self.p.setdefault(x, x)
+        root = x
+        while self.p[root] != root:
+            root = self.p[root]
+        while self.p[x] != root:  # path compression
+            self.p[x], x = root, self.p[x]
+        return root
+
+    def union(self, a, b) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.p[rb] = ra
+
+
+def _hash_one(path: str) -> Tuple[Optional[str], Optional[int]]:
+    try:
+        import imagehash
+        from PIL import Image
+
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            md5 = hashlib.md5(im.tobytes()).hexdigest()
+            ph = int(str(imagehash.phash(im)), 16)
+        return md5, ph
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def hash_images(paths: Sequence[str], workers: int = 8) -> List[Tuple[Optional[str], Optional[int]]]:
+    with ProcessPoolExecutor(workers) as ex:
+        return list(ex.map(_hash_one, paths, chunksize=64))
+
+
+def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4) -> Iterable[Tuple[int, int]]:
+    """Yield index pairs (i, j) whose 64-bit hashes differ in <= max_dist bits."""
+    n_chunks = max_dist + 1
+    bits = 64 // n_chunks
+    buckets: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+    for i, h in enumerate(hashes):
+        if h is None:
+            continue
+        for c in range(n_chunks):
+            shift = c * bits
+            width = 64 - shift if c == n_chunks - 1 else bits
+            buckets[(c, (h >> shift) & ((1 << width) - 1))].append(i)
+    seen = set()
+    for idx in buckets.values():
+        if len(idx) < 2 or len(idx) > 5000:  # giant bucket = near-blank images; skip
+            continue
+        for a in range(len(idx)):
+            ha = hashes[idx[a]]
+            for b in range(a + 1, len(idx)):
+                i, j = idx[a], idx[b]
+                if (i, j) in seen:
+                    continue
+                if bin(ha ^ hashes[j]).count("1") <= max_dist:
+                    seen.add((i, j))
+                    yield i, j
+
+
+def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optional[int]],
+                  lesion_ids: Sequence[Optional[str]], patient_ids: Sequence[Optional[str]],
+                  max_dist: int = 4) -> Tuple[List[int], List[int]]:
+    """Return (group_id per image, exact-duplicate cluster id per image)."""
+    uf = UnionFind()
+    exact = UnionFind()
+    for i in range(n):
+        uf.find(i)
+        exact.find(i)
+    first = {}
+    for i, m in enumerate(md5s):
+        if m is None:
+            continue
+        if m in first:
+            uf.union(first[m], i)
+            exact.union(first[m], i)
+        else:
+            first[m] = i
+    for i, j in near_duplicate_pairs(phashes, max_dist):
+        uf.union(i, j)
+    for ids in (lesion_ids, patient_ids):
+        owner = {}
+        for i, v in enumerate(ids):
+            if v is None or (isinstance(v, float)) or str(v) in ("", "nan", "None"):
+                continue
+            if v in owner:
+                uf.union(owner[v], i)
+            else:
+                owner[v] = i
+    roots: Dict[object, int] = {}
+    groups = [roots.setdefault(uf.find(i), len(roots)) for i in range(n)]
+    eroots: Dict[object, int] = {}
+    exacts = [eroots.setdefault(exact.find(i), len(eroots)) for i in range(n)]
+    return groups, exacts
