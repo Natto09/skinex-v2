@@ -34,7 +34,9 @@ import pandas as pd  # noqa: E402
 from skinex.data.isic_api import IsicClient, dump_collection  # noqa: E402
 from skinex.data.taxonomy import fitzpatrick_group, map_isic  # noqa: E402
 
-DEFAULT_EXCLUDE = r"(?i)slice[- ]?3d|\btbp\b|total[- ]body"  # TBP tiles; step 2 also filters image_type
+# Total-body-photography tiles (ISIC 2024 / SLICE-3D, ~400k low-res crops). Step 2 also
+# drops them by image_type; excluding here just saves ~1 h of metadata download.
+DEFAULT_EXCLUDE = r"(?i)slice[- ]?3d|\btbp\b|total[- ]body|challenge 2024"
 
 SOURCE_PATTERNS = [  # first match wins, checked against collection names
     ("HAM10000", r"(?i)ham ?10000"),

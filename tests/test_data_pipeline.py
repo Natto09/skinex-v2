@@ -33,6 +33,19 @@ def test_taxonomy_basics():
     assert len(CLASSES) == 10
 
 
+def test_isic_exclude_regex():
+    import importlib.util
+    import re
+    spec = importlib.util.spec_from_file_location("m01", REPO / "scripts/01_isic_metadata.py")
+    m01 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m01)
+    skip = ["Challenge 2024: Training", "ISIC 2024 SLICE-3D", "TBP tiles", "Total body photos"]
+    keep = ["Challenge 2019: Training", "HAM10000", "DERM12345", "MILK10k (released 2024)",
+            "ISIC 2018 Novice Segmentation masks", "Dermoscopy 3D-printed phantom"]
+    assert all(re.search(m01.DEFAULT_EXCLUDE, n) for n in skip)
+    assert not any(re.search(m01.DEFAULT_EXCLUDE, n) for n in keep)
+
+
 def test_ddi_mapping():
     assert map_ddi("melanocytic-nevi", False) == "NV"
     assert map_ddi("lentigo-maligna", True) == "MEL"
