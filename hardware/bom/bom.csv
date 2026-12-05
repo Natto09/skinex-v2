@@ -1,0 +1,11 @@
+part,qty,spec,why,approx_price_thb
+Macro clip-on lens,1,+40 to +60 dioptre (focal 17-25 mm); unscrew the bare lens from the clip and set lens_d / lens_t; measure f (see design doc),skin at focal plane -> 25-32 mm field at 130-190 px/mm,100-300
+WS2812 LED ring,1,12 LEDs; ~37 mm OD / ~23 mm ID,even ring light; RGB for white/green/blue/red modes,60-150
+Linear polariser film,1 sheet,cut to 1 annulus (under LEDs) + 1 disc (on lens) at 90 deg,cross-polarisation removes surface glare,100-250
+Seeed XIAO RP2040,1,or any small CircuitPython board,switches light modes,180-300
+Tactile push button 6 mm,1,,change light mode,5-20
+USB-C cable / small power bank,1,5 V,powers the LEDs (not from the phone),0-200
+M3x12 bolts + nuts,3,,body <-> phone plate,10-30
+Silicone strap,1,,holds the plate on the phone,20-50
+PETG filament (black),~40 g,opaque,light-tight; survives alcohol wipes,30-50
+Colour calibration ring,1,printed sticker (white / grey / R / G / B / skin tones),colour correction for dark skin,5-20
