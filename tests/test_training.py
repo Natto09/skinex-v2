@@ -21,11 +21,13 @@ pytest.importorskip("timm")
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from skinex.data.dataset import class_weights  # noqa: E402
+from skinex.data.dataset import class_weights, load_split, select  # noqa: E402
 from skinex.data.taxonomy import ATTRIBUTES, CLASSES  # noqa: E402
 from skinex.training.ensemble import greedy_select  # noqa: E402
 from skinex.training.metrics import compute_metrics  # noqa: E402
 from skinex.training.registry import compare  # noqa: E402
+from skinex.training.config import TrainConfig  # noqa: E402
+from skinex.training.engine import make_loss  # noqa: E402
 
 
 # ----------------------------------------------------------------------------- unit
@@ -44,6 +46,31 @@ def test_metrics_basic():
 def test_class_weights():
     w = class_weights([0, 0, 0, 0, 1], power=1.0, n_classes=3)
     assert w[2] == 0 and w[1] > w[0] and abs(w[:2].mean() - 1) < 1e-6
+
+
+def test_class_weights_ignore_weak_labels():
+    assert torch.equal(class_weights([0, 0, 1, -1, -1], 1.0, 3), class_weights([0, 0, 1], 1.0, 3))
+
+
+def test_loss_with_weak_labels():
+    torch.manual_seed(0)
+    n, c = 6, len(CLASSES)
+    out = {"cls": torch.randn(n, c), "ovr": torch.randn(n, c), "mal": torch.randn(n),
+           "attr": torch.randn(n, len(ATTRIBUTES))}
+    a, am = torch.zeros(n, len(ATTRIBUTES)), torch.zeros(n, len(ATTRIBUTES))
+    w = torch.rand(c) + 0.5
+    cfg = TrainConfig(model="x", loss_ovr=0.0, loss_mal=0.0, loss_attr=0.0, label_smoothing=0.1)
+    loss = make_loss(cfg, w)
+    y = torch.tensor([0, 5, 1, -1, -1, 2])
+    # the 10-class part equals the standard weighted loss on the labelled images only
+    known = y >= 0
+    ref = torch.nn.CrossEntropyLoss(weight=w, label_smoothing=0.1)(out["cls"][known], y[known])
+    assert torch.allclose(loss(out, y, torch.zeros(n), a, am), ref, atol=1e-6)
+    # a batch of only weak images trains the malignant head and stays finite
+    cfg_mal = TrainConfig(model="x", loss_mal=1.0)
+    all_weak = make_loss(cfg_mal, w)(out, torch.full((n,), -1), torch.ones(n), a, am)
+    bce = torch.nn.functional.binary_cross_entropy_with_logits(out["mal"], torch.ones(n))
+    assert torch.isfinite(all_weak) and torch.allclose(all_weak, bce, atol=1e-6)
 
 
 def test_greedy_ensemble_prefers_complementary_models():
@@ -88,6 +115,14 @@ def project(tmp_path_factory):
                      "source_id": f"ISIC_{i:07d}",
                      "skin_group": ["light(I-II)", "dark(V-VI)"][i % 2],
                      "split": split, "fold": -1 if split == "test" else (i // 4) % 4})
+    # weak-label images ("Benign" / "Malignant" only): train the malignant head only
+    for k in range(12):
+        i = 96 + k
+        Image.fromarray(rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)).save(img / f"{i}.jpg")
+        split = "test" if k >= 10 else "train"
+        rows.append({"path": f"data/img/{i}.jpg", "label": "MAL_UNSPEC" if k % 3 == 0 else "BEN_UNSPEC",
+                     "group_id": i, "source_id": f"ISIC_{i:07d}", "skin_group": "light(I-II)",
+                     "split": split, "fold": -1 if split == "test" else k % 4})
     (root / "data/splits").mkdir()
     pd.DataFrame(rows).to_csv(root / "data/splits/split_v1.csv", index=False)
     att = root / "data/raw/isic2018_task2"
@@ -112,6 +147,13 @@ def test_train_resume_warmstart_ensemble_promote(project):
     for f in ("last.pt", "best.pt", "preds_val.csv", "preds_test.csv", "metrics_test.json"):
         assert (run / f).exists(), f
     assert len((run / "history.jsonl").read_text().splitlines()) == 2
+    assert "weak-label 7)" in out   # weak images in the train folds are trained on (3 are in the val fold) ...
+    for part in ("val", "test"):                       # ... but never evaluated
+        assert not pd.read_csv(run / f"preds_{part}.csv").label.str.endswith("_UNSPEC").any()
+    df = load_split("data/splits/split_v1.csv", root)
+    assert (df.y == -1).sum() == 12 and df.loc[df.label == "MAL_UNSPEC", "mal"].eq(1).all()
+    assert (select(df, "test", 0).y >= 0).all() and (select(df, "train", 0).y == -1).any()
+    assert not (load_split("data/splits/split_v1.csv", root, weak_labels=False).y < 0).any()
 
     # resume: asking for 3 epochs continues at epoch 2 instead of starting over
     out = _run(root, "scripts/train.py", "--config", cfg, "--set", "epochs=3")

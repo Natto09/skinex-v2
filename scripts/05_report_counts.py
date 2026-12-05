@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import pandas as pd  # noqa: E402
 
-from skinex.data.taxonomy import CLASS_NAMES, CLASSES, MALIGNANT, PRECANCER  # noqa: E402
+from skinex.data.taxonomy import CLASS_NAMES, CLASSES, MALIGNANT, PRECANCER, WEAK_LABELS  # noqa: E402
 
 MIN_GOOD = 1000  # rough guide: below this a class is hard to learn well
 
@@ -39,13 +39,15 @@ def main() -> None:
     df = pd.read_csv(m, low_memory=False)
     if "year" in df:
         df["year"] = pd.to_numeric(df.year, errors="coerce").astype("Int64")
-    df["label"] = pd.Categorical(df.label, CLASSES)
+    weak = df[df.label.isin(WEAK_LABELS) & (df.role == "train")]
+    df["label"] = pd.Categorical(df.label, CLASSES)  # weak labels -> NaN, reported in section 8
     tr = df[df.role == "train"]
     ext = df[df.role == "external_test"]
 
     out = [f"# SKINEX v2 — dataset counts\n\n_Generated {date.today()} by "
            "`scripts/05_report_counts.py` after de-duplication._\n",
-           f"**Total images: {len(df):,}** — training pool {len(tr):,}, "
+           f"**Total images: {len(df):,}** — training pool {len(tr):,} "
+           f"(of which {len(weak):,} weak-label, see section 8), "
            f"external test {len(ext):,}, independent groups (lesion/patient) "
            f"{df.group_id.nunique():,}\n"]
 
@@ -77,6 +79,12 @@ def main() -> None:
     if len(ext):
         ct = pd.crosstab(ext.label, ext.skin_group, margins=True, margins_name="total", dropna=False)
         out += ["## 7. External test set (never used for training)\n", table(ct), ""]
+
+    if len(weak):
+        ct = pd.crosstab(weak.label, weak.source.fillna("unknown"), margins=True, margins_name="total")
+        out += ["## 8. Weak-label images (malignant-vs-benign head only)\n",
+                "Labelled only \"Benign\" or \"Malignant\" with no disease, so they are not "
+                "in the 10 classes above and not in the 10-class metrics.\n", table(ct), ""]
 
     text = "\n".join(out)
     dest = ROOT / "docs/results/dataset_counts.md"

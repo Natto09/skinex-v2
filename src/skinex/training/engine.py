@@ -24,8 +24,7 @@ from skinex.data.dataset import (SkinDataset, class_weights, eval_transform, loa
 from skinex.data.taxonomy import CLASSES
 from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
 from skinex.training.config import TrainConfig
-from skinex.training.metrics import (MAL_IDX, compute_metrics, preds_to_frame, selection_score,
-                                     summary_table)
+from skinex.training.metrics import compute_metrics, preds_to_frame, selection_score, summary_table
 
 PARTS_TO_PREDICT = ["val", "test", "external_test"]
 
@@ -103,6 +102,30 @@ def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, dev
     return results
 
 
+# ----------------------------------------------------------------------------- loss
+def make_loss(cfg: TrainConfig, weights: torch.Tensor):
+    """Main 10-way loss + the extra heads. Weak-label images (y = -1) only train the
+    malignant head. Every head is always in the graph (weight may be 0) so DDP never
+    sees unused parameters, and a batch of only weak images gives a finite loss."""
+    ce = torch.nn.CrossEntropyLoss(weight=weights, label_smoothing=cfg.label_smoothing,
+                                   reduction="none")
+    bce = torch.nn.functional.binary_cross_entropy_with_logits
+
+    def loss_fn(out: Dict[str, torch.Tensor], y, mal, a, am) -> torch.Tensor:
+        known = (y >= 0).float()
+        yk = y.clamp(min=0)
+        # per-sample CE already carries the class weight; dividing by the summed weights
+        # of the known samples is what CrossEntropyLoss(weight=...) does for "mean"
+        cls = (ce(out["cls"], yk) * known).sum() / (weights[yk] * known).sum().clamp(min=1e-6)
+        onehot = torch.nn.functional.one_hot(yk, len(CLASSES)).float()
+        ovr = (bce(out["ovr"], onehot, reduction="none").mean(1) * known).sum() / known.sum().clamp(min=1)
+        attr = (bce(out["attr"], a, reduction="none") * am).sum() / am.sum().clamp(min=1)
+        return (cls + cfg.loss_ovr * ovr + cfg.loss_mal * bce(out["mal"], mal)
+                + cfg.loss_attr * attr)
+
+    return loss_fn
+
+
 # ----------------------------------------------------------------------------- train
 def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     rank, world, local = _dist_info()
@@ -123,7 +146,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
             print(msg, flush=True)
 
     # data
-    df_all = load_split(cfg.split, root)
+    df_all = load_split(cfg.split, root, cfg.weak_labels)
     tr = select(df_all, "train", cfg.val_fold)
     va = select(df_all, "val", cfg.val_fold)
     if cfg.train_classes:  # pair expert: learn / select only on its classes
@@ -132,7 +155,8 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         log(f"pair expert for {cfg.train_classes}")
     if cfg.max_train_images and len(tr) > cfg.max_train_images:
         tr = tr.sample(cfg.max_train_images, random_state=cfg.seed).reset_index(drop=True)
-    log(f"train {len(tr):,} | val {len(va):,} | world {world} | device {device}")
+    log(f"train {len(tr):,} (weak-label {int((tr.y < 0).sum()):,}) | val {len(va):,} | "
+        f"world {world} | device {device}")
 
     # model
     model = create_model(cfg.model, cfg.pretrained, cfg.drop_path, cfg.img_size,
@@ -161,19 +185,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
 
     weights = class_weights(tr.y.values, cfg.class_weight_power, device=device)
     log("class weights: " + ", ".join(f"{c}={w:.2f}" for c, w in zip(CLASSES, weights.tolist())))
-    ce = torch.nn.CrossEntropyLoss(weight=weights, label_smoothing=cfg.label_smoothing)
-    bce = torch.nn.functional.binary_cross_entropy_with_logits
-    mal_idx = torch.tensor(MAL_IDX, device=device)
-
-    def loss_fn(out: Dict[str, torch.Tensor], y, a, am) -> torch.Tensor:
-        """Main 10-way loss + the extra heads. Every head is always in the graph (weight
-        may be 0) so DDP never sees unused parameters."""
-        onehot = torch.nn.functional.one_hot(y, len(CLASSES)).float()
-        attr = (bce(out["attr"], a, reduction="none") * am).sum() / am.sum().clamp(min=1)
-        return (ce(out["cls"], y)
-                + cfg.loss_ovr * bce(out["ovr"], onehot)
-                + cfg.loss_mal * bce(out["mal"], torch.isin(y, mal_idx).float())
-                + cfg.loss_attr * attr)
+    loss_fn = make_loss(cfg, weights)
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     steps_per_epoch = math.ceil(len(train_dl) / cfg.grad_accum)
@@ -204,16 +216,15 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
             sampler.set_epoch(epoch)
         running, n_seen = 0.0, 0
         opt.zero_grad(set_to_none=True)
-        for step, (x, y, a, am) in enumerate(train_dl):
-            x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
-            a, am = a.to(device, non_blocking=True), am.to(device, non_blocking=True)
+        for step, batch in enumerate(train_dl):
+            x, y, mal, a, am = (t.to(device, non_blocking=True) for t in batch)
             sync = (step + 1) % cfg.grad_accum == 0 or step + 1 == len(train_dl)
             # only all-reduce gradients on the micro-step that updates the weights
             ctx = ddp_model.no_sync() if world > 1 and not sync else contextlib.nullcontext()
             with ctx:
                 with _autocast(device):
                     out = {k: v.float() for k, v in ddp_model(x).items()}
-                    loss = loss_fn(out, y, a, am) / cfg.grad_accum
+                    loss = loss_fn(out, y, mal, a, am) / cfg.grad_accum
                 loss.backward()
             if sync:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

@@ -27,7 +27,8 @@ sys.path.insert(0, str(ROOT / "src"))
 import pandas as pd  # noqa: E402
 
 from skinex.data.dedup import assign_groups, hash_images  # noqa: E402
-from skinex.data.taxonomy import MALIGNANT, fitzpatrick_group  # noqa: E402
+from skinex.data.taxonomy import (WEAK_LABELS, fitzpatrick_group, is_malignant_label,  # noqa: E402
+                                  map_isic)
 
 RAW = ROOT / "data/raw"
 PROC = ROOT / "data/processed"
@@ -38,6 +39,10 @@ def load_isic() -> pd.DataFrame:
     if not meta.exists():
         return pd.DataFrame()
     m = pd.read_csv(meta, low_memory=False)
+    # re-map from the raw diagnosis so taxonomy changes apply without re-running step 1
+    dcols = [f"diagnosis_{i}" for i in range(1, 6)]
+    if "diagnosis_1" in m:
+        m["label"] = [map_isic(*r) for r in m.reindex(columns=dcols).itertuples(index=False)]
     m = m[m.label.notna()]
     img = RAW / "isic/images"
     m["file"] = [img / f"{i}.jpg" for i in m.isic_id]
@@ -99,6 +104,14 @@ def main() -> None:
     df["group_id"] = groups
     df["exact_id"] = exact
 
+    # ---- rule 2a: a weak ("Benign" / "Malignant" only) copy of an image that has a
+    # specific label elsewhere is dropped, the specific copy is kept
+    weak = df.label.isin(WEAK_LABELS)
+    has_specific = df[~weak].exact_id.unique()
+    drop = weak & df.exact_id.isin(has_specific)
+    removed.append(df[drop].assign(reason="weak-label copy of a labelled image"))
+    df = df[~drop]
+
     # ---- rule 2: conflicting labels among exact copies
     nlab = df.groupby("exact_id").label.transform("nunique")
     removed.append(df[nlab > 1].assign(reason="same image, different labels"))
@@ -120,7 +133,7 @@ def main() -> None:
     removed.append(df[leak].assign(reason="overlaps external test set"))
     df = df[~leak]
 
-    df["malignant"] = df.label.isin(MALIGNANT)
+    df["malignant"] = df.label.map(is_malignant_label)
     df = df.sort_values(["source", "source_id"]).reset_index(drop=True)
     df.to_csv(PROC / "manifest.csv", index=False)
     rem = pd.concat(removed, ignore_index=True)

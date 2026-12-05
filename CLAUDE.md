@@ -45,3 +45,7 @@
   * long jobs run with `nohup ... &` and write logs to `outputs/logs/`
 * **10 classes:** defined only in `src/skinex/data/taxonomy.py`. Change them there,
   nowhere else.
+* **Weak labels** (decided 2026-12-05): ISIC images labelled only "Benign" or
+  "Malignant" (no disease, ~65k, mostly ISIC 2020) are `BEN_UNSPEC` / `MAL_UNSPEC`,
+  never OBEN / OMAL. They train only the malignant-vs-benign head and are never in
+  the 10-class validation / test metrics. Switch off with `weak_labels: false`.

@@ -11,7 +11,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms import v2 as T
 
-from skinex.data.taxonomy import ATTRIBUTES, CLASSES
+from skinex.data.taxonomy import ATTRIBUTES, CLASSES, WEAK_LABELS, is_malignant_label
 
 CLASS_TO_IDX = {c: i for i, c in enumerate(CLASSES)}
 ATTR_FILE = "data/raw/isic2018_task2/attributes.csv"   # written by scripts/07_isic2018_attributes.py
@@ -42,10 +42,14 @@ def eval_transform(size: int, mean: Sequence[float], std: Sequence[float]) -> T.
     ])
 
 
-def load_split(split_csv: str, root: Path) -> pd.DataFrame:
+def load_split(split_csv: str, root: Path, weak_labels: bool = True) -> pd.DataFrame:
+    """y = class index, or -1 for a weak label ("Benign" / "Malignant" only);
+    mal = target for the malignant head."""
     df = pd.read_csv(root / split_csv, low_memory=False)
-    df = df[df.label.isin(CLASSES)].reset_index(drop=True)
-    df["y"] = df.label.map(CLASS_TO_IDX).astype(int)
+    keep = set(CLASSES) | (set(WEAK_LABELS) if weak_labels else set())
+    df = df[df.label.isin(keep)].reset_index(drop=True)
+    df["y"] = df.label.map(CLASS_TO_IDX).fillna(-1).astype(int)
+    df["mal"] = df.label.map(is_malignant_label).astype(float)
     if "skin_group" not in df:
         df["skin_group"] = "unknown"
     df["skin_group"] = df.skin_group.fillna("unknown")
@@ -63,10 +67,12 @@ def load_split(split_csv: str, root: Path) -> pd.DataFrame:
 
 
 def select(df: pd.DataFrame, part: str, val_fold: int) -> pd.DataFrame:
-    """part: train | val | test | external_test"""
+    """part: train | val | test | external_test. Weak-label images are only used for
+    training; every evaluation part holds 10-class labelled images only."""
     if part == "train":
-        out = df[(df.split == "train") & (df.fold != val_fold)]
-    elif part == "val":
+        return df[(df.split == "train") & (df.fold != val_fold)].reset_index(drop=True)
+    df = df[df.y >= 0]
+    if part == "val":
         out = df[(df.split == "train") & (df.fold == val_fold)]
     else:
         out = df[df.split == part]
@@ -77,6 +83,7 @@ class SkinDataset(Dataset):
     def __init__(self, df: pd.DataFrame, root: Path, transform) -> None:
         self.paths = [str(root / p) for p in df.path]
         self.y = torch.as_tensor(df.y.values, dtype=torch.long)
+        self.mal = torch.as_tensor(df.mal.values, dtype=torch.float32)
         a = df[[f"attr_{x}" for x in ATTRIBUTES]].to_numpy(dtype=np.float32)
         self.attr_mask = torch.as_tensor(~np.isnan(a), dtype=torch.float32)  # 1 = label known
         self.attr = torch.as_tensor(np.nan_to_num(a), dtype=torch.float32)
@@ -86,16 +93,19 @@ class SkinDataset(Dataset):
         return len(self.paths)
 
     def __getitem__(self, i: int) -> Tuple[torch.Tensor, ...]:
-        """-> image, class index, attribute labels (5), attribute known-mask (5)"""
+        """-> image, class index (-1 = weak label), malignant target, attribute labels (5),
+        attribute known-mask (5)"""
         with Image.open(self.paths[i]) as im:
             img = im.convert("RGB")
-        return self.transform(img), self.y[i], self.attr[i], self.attr_mask[i]
+        return self.transform(img), self.y[i], self.mal[i], self.attr[i], self.attr_mask[i]
 
 
 def class_weights(labels: Sequence[int], power: float, n_classes: int = len(CLASSES),
                   device: Optional[torch.device] = None) -> torch.Tensor:
-    """w_c ∝ (1 / n_c) ** power, normalised to mean 1. Classes with 0 images get weight 0."""
-    counts = torch.bincount(torch.as_tensor(list(labels)), minlength=n_classes).float()
+    """w_c ∝ (1 / n_c) ** power, normalised to mean 1. Classes with 0 images get weight 0.
+    Weak labels (-1) are not counted."""
+    y = torch.as_tensor(list(labels), dtype=torch.long)
+    counts = torch.bincount(y[y >= 0], minlength=n_classes).float()
     w = torch.where(counts > 0, counts.clamp(min=1) ** -power, torch.zeros_like(counts))
     w = w / w[counts > 0].mean()
     return w.to(device) if device is not None else w

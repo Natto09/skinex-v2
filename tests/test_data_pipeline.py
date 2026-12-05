@@ -17,7 +17,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from skinex.data.dedup import near_duplicate_pairs  # noqa: E402
-from skinex.data.taxonomy import CLASSES, map_ddi, map_isic  # noqa: E402
+from skinex.data.taxonomy import (BENIGN_UNSPECIFIED, CLASSES, MALIGNANT_UNSPECIFIED,  # noqa: E402
+                                  is_malignant_label, map_ddi, map_isic)
 
 
 def _img(path: Path, seed: int) -> None:
@@ -31,6 +32,13 @@ def test_taxonomy_basics():
                     "Melanoma Invasive") == "MEL"
     assert map_isic("Indeterminate", "Indeterminate melanocytic proliferations") is None
     assert len(CLASSES) == 10
+    # "Benign" / "Malignant" with no disease -> weak label, not OBEN / OMAL
+    assert map_isic("Benign") == BENIGN_UNSPECIFIED
+    assert map_isic("Malignant") == MALIGNANT_UNSPECIFIED
+    assert map_isic("Benign", "Benign - Other") == "OBEN"
+    assert map_isic("Malignant", "Malignant - Other") == "OMAL"
+    assert is_malignant_label(MALIGNANT_UNSPECIFIED) and not is_malignant_label(BENIGN_UNSPECIFIED)
+    assert BENIGN_UNSPECIFIED not in CLASSES
 
 
 def test_isic_exclude_regex():
@@ -88,6 +96,17 @@ def test_pipeline(tmp_path):
     rows.append({**rows[0], "isic_id": "ISIC_0000900", "lesion_id": None})
     shutil.copy(isic / "images/ISIC_0000003.jpg", isic / "images/ISIC_0000901.jpg")
     rows.append({**rows[1], "isic_id": "ISIC_0000901", "lesion_id": None})  # NV label on a BKL image
+    # weak labels: a "Benign"-only copy of labelled image 5 (dropped, the NV copy is kept)
+    # and new "Benign"-only / "Malignant"-only images (kept with a weak label). The
+    # metadata "label" column is stale on purpose: step 4 re-maps from the diagnosis.
+    shutil.copy(isic / "images/ISIC_0000005.jpg", isic / "images/ISIC_0000902.jpg")
+    weak = {"label": "OBEN", "diagnosis_1": "Benign", "diagnosis_2": None, "diagnosis_3": None,
+            "lesion_id": None}
+    rows.append({**rows[5], **weak, "isic_id": "ISIC_0000902"})
+    for k, d1 in enumerate(["Benign"] * 4 + ["Malignant"] * 4):
+        iid = f"ISIC_{910 + k:07d}"
+        _img(isic / "images" / f"{iid}.jpg", seed=910 + k)
+        rows.append({**rows[0], **weak, "isic_id": iid, "diagnosis_1": d1})
     pd.DataFrame(rows).to_csv(isic / "isic_metadata.csv", index=False)
 
     # external test set that contains a copy of a training image
@@ -119,7 +138,12 @@ def test_pipeline(tmp_path):
     assert "ISIC_0000010" not in set(man.source_id)          # overlaps external test
     assert "ISIC_0000011" not in set(man.source_id)          # same lesion as #10
     assert set(rem.reason) >= {"exact duplicate", "same image, different labels",
-                               "overlaps external test set"}
+                               "overlaps external test set", "weak-label copy of a labelled image"}
+    lab = man.set_index("source_id").label
+    assert "ISIC_0000902" not in lab and lab["ISIC_0000005"] == "NV"
+    assert lab["ISIC_0000910"] == BENIGN_UNSPECIFIED and lab["ISIC_0000917"] == MALIGNANT_UNSPECIFIED
+    assert man.set_index("source_id").malignant["ISIC_0000917"]
+    assert "Weak-label images" in (root / "docs/results/dataset_counts.md").read_text()
 
     split = pd.read_csv(root / "data/splits/split_v1.csv")
     inner = split[split.split != "external_test"]

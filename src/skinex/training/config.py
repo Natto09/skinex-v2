@@ -42,6 +42,7 @@ class TrainConfig:
     loss_attr: float = 0.3           # dermoscopic features (ISIC 2018 Task 2)
     # pair expert: train / select only on these classes, e.g. [MEL, NV]
     train_classes: Optional[List[str]] = None
+    weak_labels: bool = True          # also train the malignant head on "Benign"/"Malignant"-only images
 
     def __post_init__(self) -> None:
         if self.tta is None:

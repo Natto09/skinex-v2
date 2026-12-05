@@ -20,6 +20,11 @@ label many images only as "Pigmented benign keratosis", which cannot be split.
 
 Images that are "Indeterminate melanocytic" (atypical Spitz, MELTUMP, ...) are
 dropped: their ground truth is uncertain even for pathologists.
+
+Weak labels: many ISIC images (mostly ISIC 2020) say only "Benign" or "Malignant"
+with no disease. They are NOT put into OBEN / OMAL (most "Benign" ones are probably
+nevi, so that would teach the model nevus = other benign). They keep a weak label,
+train only the malignant-vs-benign head, and are left out of the 10-class metrics.
 """
 from __future__ import annotations
 
@@ -28,6 +33,14 @@ from typing import Optional
 CLASSES = ["MEL", "BCC", "SCC", "AK", "OMAL", "NV", "BKL", "DF", "VASC", "OBEN"]
 MALIGNANT = {"MEL", "BCC", "SCC", "OMAL"}
 PRECANCER = {"AK"}
+
+# weak label -> target for the malignant head (1 = malignant)
+BENIGN_UNSPECIFIED, MALIGNANT_UNSPECIFIED = "BEN_UNSPEC", "MAL_UNSPEC"
+WEAK_LABELS = {BENIGN_UNSPECIFIED: 0, MALIGNANT_UNSPECIFIED: 1}
+
+
+def is_malignant_label(label) -> bool:
+    return label in MALIGNANT or WEAK_LABELS.get(label) == 1
 
 CLASS_NAMES = {
     "MEL": ("Melanoma", "มะเร็งผิวหนังชนิดเมลาโนมา"),
@@ -78,9 +91,9 @@ def map_isic(d1: Optional[str], d2: Optional[str] = None, d3: Optional[str] = No
             return cls
     top = parts[0]
     if top == "Malignant":
-        return "OMAL"
+        return MALIGNANT_UNSPECIFIED if len(parts) == 1 else "OMAL"
     if top == "Benign":
-        return "OBEN"
+        return BENIGN_UNSPECIFIED if len(parts) == 1 else "OBEN"
     return None  # "Indeterminate" without a usable sub-type
 
 
