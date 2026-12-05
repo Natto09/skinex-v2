@@ -38,6 +38,7 @@ Mapping rules: `src/skinex/data/taxonomy.py`.
 ## 3. Design notes
 
 * [One model that keeps improving — lessons from v1](docs/design/continual_training.md)
+* Pair experts: `scripts/select_pairs.py` → `scripts/run_pair_experts.sh` → `docs/design/pair_experts.md`, `docs/results/stack.md`
 
 ## Tests
 

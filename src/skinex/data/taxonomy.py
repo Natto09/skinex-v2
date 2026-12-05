@@ -164,3 +164,15 @@ def fitzpatrick_group(value) -> str:
         else:
             return "unknown"
     return "light(I-II)" if n <= 2 else ("medium(III-IV)" if n <= 4 else "dark(V-VI)")
+
+
+# ---------------------------------------------------------------- dermoscopic features
+# ISIC 2018 Task 2 attributes, used by the "characteristics" head and the doctor report.
+ATTRIBUTES = ["pigment_network", "negative_network", "streaks", "milia_like_cyst", "globules"]
+ATTRIBUTE_NAMES = {
+    "pigment_network": ("Pigment network", "ร่างแหเม็ดสี"),
+    "negative_network": ("Negative network", "ร่างแหสีจาง (negative network)"),
+    "streaks": ("Streaks", "เส้นรัศมีที่ขอบ (streaks)"),
+    "milia_like_cyst": ("Milia-like cysts", "จุดขาวคล้ายสิวหิน (milia-like cysts)"),
+    "globules": ("Dots / globules", "จุดและก้อนกลมเม็ดสี (globules)"),
+}

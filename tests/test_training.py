@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from skinex.data.dataset import class_weights  # noqa: E402
-from skinex.data.taxonomy import CLASSES  # noqa: E402
+from skinex.data.taxonomy import ATTRIBUTES, CLASSES  # noqa: E402
 from skinex.training.ensemble import greedy_select  # noqa: E402
 from skinex.training.metrics import compute_metrics  # noqa: E402
 from skinex.training.registry import compare  # noqa: E402
@@ -85,10 +85,16 @@ def project(tmp_path_factory):
         Image.fromarray(arr).save(img / f"{i}.jpg")
         split = "test" if i >= 80 else "train"
         rows.append({"path": f"data/img/{i}.jpg", "label": lab, "group_id": i,
+                     "source_id": f"ISIC_{i:07d}",
                      "skin_group": ["light(I-II)", "dark(V-VI)"][i % 2],
                      "split": split, "fold": -1 if split == "test" else (i // 4) % 4})
     (root / "data/splits").mkdir()
     pd.DataFrame(rows).to_csv(root / "data/splits/split_v1.csv", index=False)
+    att = root / "data/raw/isic2018_task2"
+    att.mkdir(parents=True)
+    pd.DataFrame({"isic_id": [f"ISIC_{i:07d}" for i in range(40)],
+                  **{a: [i % 2 for i in range(40)] for a in ATTRIBUTES}}
+                 ).to_csv(att / "attributes.csv", index=False)
     return root
 
 
@@ -115,7 +121,7 @@ def test_train_resume_warmstart_ensemble_promote(project):
     # warm-start a second model from a champion whose class list is in another order
     ck = torch.load(run / "best.pt", weights_only=False)
     order = list(reversed(CLASSES))
-    for k in [k for k in ck["ema"] if k.startswith("fc")]:
+    for k in [k for k in ck["ema"] if k.startswith(("cls.", "ovr."))]:
         ck["ema"][k] = ck["ema"][k][[CLASSES.index(c) for c in order]]
     ck["classes"] = order
     torch.save(ck, root / "old_champion.pt")
@@ -136,3 +142,31 @@ def test_train_resume_warmstart_ensemble_promote(project):
                        cwd=root, capture_output=True, text=True)
     assert r.returncode == 1 and "REJECTED" in r.stdout                # not strictly better
     assert "champion" in (root / "docs/results/model_history.md").read_text()
+
+
+def test_pair_experts_and_layer_stack(project):
+    """Runs after the test above (same project): ensemble 'ens' exists."""
+    root = project
+    ens = pd.read_csv(root / "outputs/ensembles/ens/preds_val.csv")
+    assert {"o_MEL", "m_malignant", "a_globules"} <= set(ens.columns)   # all heads kept
+
+    out = _run(root, "scripts/select_pairs.py", "--base", "outputs/ensembles/ens",
+               "--template", "configs/train/smoke.yaml", "--min-images", "5", "--epochs", "1")
+    cfgs = sorted((root / "configs/train/pairs").glob("pair_*.yaml"))
+    assert any(c.name == "pair_MEL_NV.yaml" for c in cfgs), out
+    assert "what separates them" in (root / "docs/design/pair_experts.md").read_text()
+
+    _run(root, "scripts/train.py", "--config", "configs/train/pairs/pair_MEL_NV.yaml")
+    exp = pd.read_csv(root / "outputs/runs/pair_MEL_NV/preds_val.csv")
+    assert list(exp.path) == list(ens.path)          # expert predicts every val image
+    _run(root, "scripts/select_ensemble.py", "--name", "ens2")
+    assert "pair_MEL_NV" not in json.loads((root / "outputs/ensembles/ens2/weights.json").read_text())
+
+    _run(root, "scripts/build_stack.py", "--base", "outputs/ensembles/ens", "--name", "st")
+    st = root / "outputs/stacks/st"
+    assert json.loads((st / "stack.json").read_text())["base"] == "outputs/ensembles/ens"
+    assert (st / "metrics_test.json").exists()
+    assert "base ensemble" in (root / "docs/results/stack.md").read_text()
+    r = subprocess.run([sys.executable, "scripts/promote.py", "outputs/stacks/st"], cwd=root,
+                       capture_output=True, text=True)
+    assert r.returncode in (0, 1) and ("ACCEPTED" in r.stdout or "REJECTED" in r.stdout), r.stderr

@@ -24,7 +24,8 @@ from skinex.data.dataset import (SkinDataset, class_weights, eval_transform, loa
 from skinex.data.taxonomy import CLASSES
 from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
 from skinex.training.config import TrainConfig
-from skinex.training.metrics import compute_metrics, preds_to_frame, selection_score, summary_table
+from skinex.training.metrics import (MAL_IDX, compute_metrics, preds_to_frame, selection_score,
+                                     summary_table)
 
 PARTS_TO_PREDICT = ["val", "test", "external_test"]
 
@@ -58,19 +59,27 @@ def _unwrap(m):
 
 
 # ----------------------------------------------------------------------------- predict
+HEAD_ACT = {"cls": lambda t: torch.softmax(t, 1), "ovr": torch.sigmoid, "mal": torch.sigmoid,
+            "attr": torch.sigmoid}
+
+
 @torch.no_grad()
-def predict(model, loader, device, tta: List[str]) -> np.ndarray:
+def predict(model, loader, device, tta: List[str]) -> Dict[str, np.ndarray]:
+    """TTA-averaged outputs of every head: cls (N,10) ovr (N,10) mal (N,) attr (N,5)."""
     model.eval()
-    out = []
-    for x, _, _ in loader:
+    out: Dict[str, list] = {k: [] for k in HEAD_ACT}
+    for x, *_ in loader:
         x = x.to(device, non_blocking=True)
-        acc = 0
+        acc: Dict[str, torch.Tensor] = {}
         for view in tta:
             xv = {"none": x, "hflip": x.flip(3), "vflip": x.flip(2), "hvflip": x.flip(2).flip(3)}[view]
             with _autocast(device):
-                acc = acc + torch.softmax(model(xv).float(), 1)
-        out.append((acc / len(tta)).cpu().numpy())
-    return np.concatenate(out) if out else np.zeros((0, len(CLASSES)))
+                o = model(xv)
+            for k, act in HEAD_ACT.items():
+                acc[k] = acc.get(k, 0) + act(o[k].float())
+        for k in HEAD_ACT:
+            out[k].append((acc[k] / len(tta)).cpu().numpy())
+    return {k: np.concatenate(v) if v else np.zeros((0,)) for k, v in out.items()}
 
 
 def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, device, mean,
@@ -84,9 +93,11 @@ def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, dev
             continue
         loader = DataLoader(SkinDataset(df, root, tf), batch_size=cfg.batch_size * 2,
                             num_workers=cfg.num_workers, pin_memory=device.type == "cuda")
-        probs = predict(model, loader, device, cfg.tta)
-        preds_to_frame(df, probs).to_csv(run / f"preds_{part}.csv", index=False)
-        m = compute_metrics(df.y.values, probs, df.skin_group.values)
+        heads = predict(model, loader, device, cfg.tta)
+        preds_to_frame(df, heads["cls"], heads).to_csv(run / f"preds_{part}.csv", index=False)
+        # a pair expert predicts every image (the stack needs that) but is scored on its pair
+        own = df.label.isin(cfg.train_classes).to_numpy() if cfg.train_classes else np.ones(len(df), bool)
+        m = compute_metrics(df.y.values[own], heads["cls"][own], df.skin_group.values[own])
         (run / f"metrics_{part}.json").write_text(json.dumps(m, indent=1))
         results[part] = m
     return results
@@ -115,6 +126,10 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     df_all = load_split(cfg.split, root)
     tr = select(df_all, "train", cfg.val_fold)
     va = select(df_all, "val", cfg.val_fold)
+    if cfg.train_classes:  # pair expert: learn / select only on its classes
+        tr = tr[tr.label.isin(cfg.train_classes)].reset_index(drop=True)
+        va = va[va.label.isin(cfg.train_classes)].reset_index(drop=True)
+        log(f"pair expert for {cfg.train_classes}")
     if cfg.max_train_images and len(tr) > cfg.max_train_images:
         tr = tr.sample(cfg.max_train_images, random_state=cfg.seed).reset_index(drop=True)
     log(f"train {len(tr):,} | val {len(va):,} | world {world} | device {device}")
@@ -146,7 +161,19 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
 
     weights = class_weights(tr.y.values, cfg.class_weight_power, device=device)
     log("class weights: " + ", ".join(f"{c}={w:.2f}" for c, w in zip(CLASSES, weights.tolist())))
-    loss_fn = torch.nn.CrossEntropyLoss(weight=weights, label_smoothing=cfg.label_smoothing)
+    ce = torch.nn.CrossEntropyLoss(weight=weights, label_smoothing=cfg.label_smoothing)
+    bce = torch.nn.functional.binary_cross_entropy_with_logits
+    mal_idx = torch.tensor(MAL_IDX, device=device)
+
+    def loss_fn(out: Dict[str, torch.Tensor], y, a, am) -> torch.Tensor:
+        """Main 10-way loss + the extra heads. Every head is always in the graph (weight
+        may be 0) so DDP never sees unused parameters."""
+        onehot = torch.nn.functional.one_hot(y, len(CLASSES)).float()
+        attr = (bce(out["attr"], a, reduction="none") * am).sum() / am.sum().clamp(min=1)
+        return (ce(out["cls"], y)
+                + cfg.loss_ovr * bce(out["ovr"], onehot)
+                + cfg.loss_mal * bce(out["mal"], torch.isin(y, mal_idx).float())
+                + cfg.loss_attr * attr)
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     steps_per_epoch = math.ceil(len(train_dl) / cfg.grad_accum)
@@ -177,14 +204,16 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
             sampler.set_epoch(epoch)
         running, n_seen = 0.0, 0
         opt.zero_grad(set_to_none=True)
-        for step, (x, y, _) in enumerate(train_dl):
+        for step, (x, y, a, am) in enumerate(train_dl):
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+            a, am = a.to(device, non_blocking=True), am.to(device, non_blocking=True)
             sync = (step + 1) % cfg.grad_accum == 0 or step + 1 == len(train_dl)
             # only all-reduce gradients on the micro-step that updates the weights
             ctx = ddp_model.no_sync() if world > 1 and not sync else contextlib.nullcontext()
             with ctx:
                 with _autocast(device):
-                    loss = loss_fn(ddp_model(x).float(), y) / cfg.grad_accum
+                    out = {k: v.float() for k, v in ddp_model(x).items()}
+                    loss = loss_fn(out, y, a, am) / cfg.grad_accum
                 loss.backward()
             if sync:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -198,7 +227,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         # validation on rank 0 with the EMA weights (the ones we keep)
         score = None
         if main:
-            probs = predict(ema.module, val_dl, device, ["none"])
+            probs = predict(ema.module, val_dl, device, ["none"])["cls"]
             m = compute_metrics(va.y.values, probs, va.skin_group.values)
             score = selection_score(m)
             improved = score > best_score

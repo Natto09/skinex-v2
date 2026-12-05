@@ -7,6 +7,8 @@ from typing import List, Optional
 
 import yaml
 
+from skinex.data.taxonomy import CLASSES
+
 
 @dataclass
 class TrainConfig:
@@ -34,6 +36,12 @@ class TrainConfig:
     max_train_images: int = 0        # >0: subsample (quick screening runs / tests)
     out_dir: str = "outputs/runs"
     tta: List[str] = None            # test-time augmentation views
+    # extra heads (multi-task). 0 switches a head's loss off.
+    loss_ovr: float = 0.3            # one-vs-rest "is it disease X?" per disease
+    loss_mal: float = 0.3            # malignant vs benign
+    loss_attr: float = 0.3           # dermoscopic features (ISIC 2018 Task 2)
+    # pair expert: train / select only on these classes, e.g. [MEL, NV]
+    train_classes: Optional[List[str]] = None
 
     def __post_init__(self) -> None:
         if self.tta is None:
@@ -47,7 +55,12 @@ class TrainConfig:
         return asdict(self)
 
 
-def _coerce(value: str, current):
+LIST_KEYS = {"tta", "train_classes"}
+
+
+def _coerce(value: str, current, key: str = ""):
+    if key in LIST_KEYS:
+        return None if value.lower() in ("none", "null", "") else value.split(",")
     if isinstance(current, bool):
         return value.lower() in ("1", "true", "yes")
     if isinstance(current, int) and not isinstance(current, bool):
@@ -72,5 +85,8 @@ def load_config(path: Optional[str], overrides: Optional[List[str]] = None) -> T
         key, _, value = item.partition("=")
         if key not in known:
             raise ValueError(f"unknown config key in --set: {key}")
-        setattr(cfg, key, _coerce(value, getattr(cfg, key)))
+        setattr(cfg, key, _coerce(value, getattr(cfg, key), key))
+    bad = set(cfg.train_classes or []) - set(CLASSES)
+    if bad:
+        raise ValueError(f"train_classes not in taxonomy: {sorted(bad)}")
     return cfg

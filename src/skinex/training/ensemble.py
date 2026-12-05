@@ -14,7 +14,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from skinex.training.metrics import compute_metrics, frame_to_probs, selection_score
+from skinex.training.metrics import SCORE_PREFIXES, compute_metrics, frame_to_probs, selection_score
 
 
 def load_run_preds(run_dir: Path, part: str) -> pd.DataFrame:
@@ -56,3 +56,15 @@ def greedy_select(y: np.ndarray, probs: Dict[str, np.ndarray], max_steps: int = 
 
 def combine(probs: Dict[str, np.ndarray], weights: Dict[str, float]) -> np.ndarray:
     return sum(w * probs[n] for n, w in weights.items())
+
+
+def combine_frames(frames: Dict[str, pd.DataFrame], weights: Dict[str, float]) -> pd.DataFrame:
+    """Weighted average of every score column (class probs and all extra heads)."""
+    aligned(frames)
+    ref = next(iter(frames.values()))
+    out = ref[[c for c in ref.columns if not c.startswith(SCORE_PREFIXES)]].copy()
+    cols = [c for c in ref.columns if c.startswith(SCORE_PREFIXES)
+            and all(c in f for f in frames.values())]
+    for c in cols:
+        out[c] = sum(w * frames[n][c].to_numpy() for n, w in weights.items())
+    return out

@@ -1,13 +1,13 @@
 """Clinically meaningful metrics, overall and per skin type."""
 from __future__ import annotations
 
-from typing import Dict, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
 from sklearn.metrics import confusion_matrix, roc_auc_score
 
-from skinex.data.taxonomy import CLASSES, MALIGNANT
+from skinex.data.taxonomy import ATTRIBUTES, CLASSES, MALIGNANT
 
 MAL_IDX = [CLASSES.index(c) for c in CLASSES if c in MALIGNANT]
 
@@ -117,11 +117,28 @@ def _num(v) -> str:
     return "–" if v is None else f"{v:.3f}"
 
 
-def preds_to_frame(df: pd.DataFrame, probs: np.ndarray) -> pd.DataFrame:
-    out = df[["path", "label", "y", "skin_group"]].copy().reset_index(drop=True)
+def preds_to_frame(df: pd.DataFrame, probs: np.ndarray, heads: Optional[Dict] = None
+                   ) -> pd.DataFrame:
+    """Columns: p_<class> (10-way softmax) and, when the extra heads are given,
+    o_<class> (one-vs-rest), m_malignant (malignant head), a_<attribute>."""
+    keep = [c for c in ("path", "label", "y", "skin_group", "group_id") if c in df]
+    out = df[keep].copy().reset_index(drop=True)
     for i, c in enumerate(CLASSES):
         out[f"p_{c}"] = probs[:, i]
+    if heads:
+        for i, c in enumerate(CLASSES):
+            out[f"o_{c}"] = heads["ovr"][:, i]
+        out["m_malignant"] = heads["mal"]
+        for i, a in enumerate(ATTRIBUTES):
+            out[f"a_{a}"] = heads["attr"][:, i]
     return out
+
+
+SCORE_PREFIXES = ("p_", "o_", "m_", "a_")
+
+
+def score_columns(df: pd.DataFrame) -> List[str]:
+    return [c for c in df.columns if c.startswith(SCORE_PREFIXES)]
 
 
 def frame_to_probs(df: pd.DataFrame) -> np.ndarray:

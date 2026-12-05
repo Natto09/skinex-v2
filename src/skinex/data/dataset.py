@@ -4,15 +4,17 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
 
+import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms import v2 as T
 
-from skinex.data.taxonomy import CLASSES
+from skinex.data.taxonomy import ATTRIBUTES, CLASSES
 
 CLASS_TO_IDX = {c: i for i, c in enumerate(CLASSES)}
+ATTR_FILE = "data/raw/isic2018_task2/attributes.csv"   # written by scripts/07_isic2018_attributes.py
 
 
 def train_transform(size: int, mean: Sequence[float], std: Sequence[float]) -> T.Compose:
@@ -47,6 +49,16 @@ def load_split(split_csv: str, root: Path) -> pd.DataFrame:
     if "skin_group" not in df:
         df["skin_group"] = "unknown"
     df["skin_group"] = df.skin_group.fillna("unknown")
+    cols = [f"attr_{a}" for a in ATTRIBUTES]
+    af = root / ATTR_FILE
+    if af.exists() and "source_id" in df:
+        att = pd.read_csv(af).rename(columns={a: f"attr_{a}" for a in ATTRIBUTES})
+        df = df.drop(columns=[c for c in cols if c in df]).merge(
+            att[["isic_id"] + cols], left_on="source_id", right_on="isic_id", how="left"
+        ).drop(columns="isic_id")
+    for c in cols:
+        if c not in df:
+            df[c] = np.nan
     return df
 
 
@@ -65,15 +77,19 @@ class SkinDataset(Dataset):
     def __init__(self, df: pd.DataFrame, root: Path, transform) -> None:
         self.paths = [str(root / p) for p in df.path]
         self.y = torch.as_tensor(df.y.values, dtype=torch.long)
+        a = df[[f"attr_{x}" for x in ATTRIBUTES]].to_numpy(dtype=np.float32)
+        self.attr_mask = torch.as_tensor(~np.isnan(a), dtype=torch.float32)  # 1 = label known
+        self.attr = torch.as_tensor(np.nan_to_num(a), dtype=torch.float32)
         self.transform = transform
 
     def __len__(self) -> int:
         return len(self.paths)
 
-    def __getitem__(self, i: int) -> Tuple[torch.Tensor, torch.Tensor, int]:
+    def __getitem__(self, i: int) -> Tuple[torch.Tensor, ...]:
+        """-> image, class index, attribute labels (5), attribute known-mask (5)"""
         with Image.open(self.paths[i]) as im:
             img = im.convert("RGB")
-        return self.transform(img), self.y[i], i
+        return self.transform(img), self.y[i], self.attr[i], self.attr_mask[i]
 
 
 def class_weights(labels: Sequence[int], power: float, n_classes: int = len(CLASSES),

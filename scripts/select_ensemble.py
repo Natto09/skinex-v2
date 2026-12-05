@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from skinex.training.ensemble import aligned, combine, greedy_select, load_run_preds  # noqa: E402
-from skinex.training.metrics import (compute_metrics, preds_to_frame, selection_score,  # noqa: E402
+from skinex.training.ensemble import aligned, combine_frames, greedy_select, load_run_preds  # noqa: E402
+from skinex.training.metrics import (compute_metrics, frame_to_probs, selection_score,  # noqa: E402
                                      summary_table)
 
 
@@ -30,7 +30,8 @@ def main() -> None:
     a = ap.parse_args()
 
     runs_dir = ROOT / "outputs/runs"
-    names = a.runs or sorted(p.parent.name for p in runs_dir.glob("*/preds_val.csv"))
+    names = a.runs or sorted(p.parent.name for p in runs_dir.glob("*/preds_val.csv")
+                             if not is_pair_expert(p.parent))
     if not names:
         sys.exit("no finished runs (need outputs/runs/<name>/preds_val.csv)")
     frames = {n: load_run_preds(runs_dir / n, "val") for n in names}
@@ -62,11 +63,9 @@ def main() -> None:
         if not all((runs_dir / n / f"preds_{part}.csv").exists() for n in weights):
             continue
         fr = {n: load_run_preds(runs_dir / n, part) for n in weights}
-        yp, gp, pp = aligned(fr)
-        mix = combine(pp, weights)
-        ref = next(iter(fr.values()))
-        preds_to_frame(ref, mix).to_csv(out / f"preds_{part}.csv", index=False)
-        m = compute_metrics(yp, mix, gp)
+        mixed = combine_frames(fr, weights)
+        mixed.to_csv(out / f"preds_{part}.csv", index=False)
+        m = compute_metrics(mixed.y.values, frame_to_probs(mixed), mixed.skin_group.values)
         (out / f"metrics_{part}.json").write_text(json.dumps(m, indent=1))
         if part != "val":
             lines += [f"## Ensemble on {part} (measured once)\n", summary_table(m), ""]
@@ -75,6 +74,11 @@ def main() -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text("\n".join(lines), encoding="utf-8")
     print(f"\n-> {out}\n-> {dest}")
+
+
+def is_pair_expert(run: Path) -> bool:
+    cfg = run / "config.json"
+    return cfg.exists() and bool(json.loads(cfg.read_text()).get("train_classes"))
 
 
 def _pct(v) -> str:
