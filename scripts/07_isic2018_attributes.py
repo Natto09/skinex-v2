@@ -23,7 +23,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import requests  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -61,13 +60,15 @@ def main() -> None:
 
     rows = {}
     with zipfile.ZipFile(z) as zf:
-        for info in zf.infolist():
-            m = NAME.search(info.filename)
-            if not m or m.group(2) not in ATTRIBUTES:
-                continue
+        masks = [(i, m) for i in zf.infolist() if (m := NAME.search(i.filename))
+                 and m.group(2) in ATTRIBUTES]
+        print(f"reading {len(masks):,} feature masks (full-size images, takes a few minutes)")
+        for n, (info, m) in enumerate(masks, 1):
             with Image.open(BytesIO(zf.read(info))) as im:
-                present = int(np.asarray(im.convert("L")).max() > 0)
+                present = int(im.convert("L").getbbox() is not None)  # any non-zero pixel
             rows.setdefault(m.group(1), {})[m.group(2)] = present
+            if n % 1000 == 0:
+                print(f"  {n:,}/{len(masks):,}", flush=True)
     if not rows:
         sys.exit("no attribute masks found in the zip — wrong file?")
     df = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=ATTRIBUTES)
