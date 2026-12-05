@@ -5,7 +5,11 @@
 #   nohup bash scripts/run_data_pipeline.sh > outputs/logs/data_pipeline.log 2>&1 &   # keep running after logout
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PYTHONUNBUFFERED=1   # show progress in the log immediately (nohup buffers otherwise)
+# refuse to start a second copy: two runs would overwrite each other's files
 mkdir -p outputs/logs
+exec 9>outputs/.pipeline.lock
+flock -n 9 || { echo "pipeline is already running — not starting a second copy"; exit 1; }
 
 echo "== 1/6 ISIC metadata (HAM10000, BCN20000, MSK, Challenges 2016-2020, archive) =="
 python scripts/01_isic_metadata.py
