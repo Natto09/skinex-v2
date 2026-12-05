@@ -30,7 +30,8 @@ from PIL import Image  # noqa: E402
 
 from skinex.data.taxonomy import ATTRIBUTES  # noqa: E402
 
-URL = "https://isic-challenge-data.s3.amazonaws.com/2018/ISIC2018_Task2_Training_GroundTruth_v3.zip"
+# moved from isic-challenge-data.s3.amazonaws.com/2018/ (the old link now serves an HTML page)
+URL = "https://isic-archive.s3.amazonaws.com/challenges/2018/ISIC2018_Task2_Training_GroundTruth_v3.zip"
 NAME = re.compile(r"(ISIC_\d{7})_attribute_([a-z_]+)\.png$")
 
 
@@ -41,6 +42,9 @@ def main() -> None:
     d = ROOT / "data/raw/isic2018_task2"
     d.mkdir(parents=True, exist_ok=True)
     z = d / "task2_groundtruth.zip"
+    if z.exists() and not zipfile.is_zipfile(z):
+        print(f"{z.name} is not a zip (an earlier download got an error page) — downloading again")
+        z.unlink()
     if not z.exists():
         print(f"downloading {a.url} ...")
         with requests.get(a.url, stream=True, timeout=120) as r:
@@ -49,7 +53,11 @@ def main() -> None:
             with tmp.open("wb") as f:
                 for chunk in r.iter_content(1 << 20):
                     f.write(chunk)
-            tmp.replace(z)
+        if not zipfile.is_zipfile(tmp):
+            tmp.unlink()
+            sys.exit(f"{a.url} did not return a zip file — the link may have moved; "
+                     "pass the new one with --url")
+        tmp.replace(z)
 
     rows = {}
     with zipfile.ZipFile(z) as zf:

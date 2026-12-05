@@ -113,3 +113,42 @@ def test_attribute_script(tmp_path):
     df = pd.read_csv(zdir / "attributes.csv").set_index("isic_id")
     assert df.loc["ISIC_0000001", "globules"] == 1 and df.loc["ISIC_0000001", "streaks"] == 0
     assert not (tmp_path / "p/data/raw/evil").exists()
+
+
+
+def _serve(directory):
+    import functools
+    import threading
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(directory))
+    handler.log_message = lambda *a: None
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def test_attribute_script_handles_moved_link(tmp_path):
+    """The old S3 link started serving an HTML 'moved' page; that must never be kept as
+    the zip, and a bad cached file must be downloaded again."""
+    root = tmp_path / "p"
+    for d in ("scripts", "src"):
+        shutil.copytree(REPO / d, root / d)
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "moved.html").write_text("<!doctype html><title>Moved</title>")
+    with zipfile.ZipFile(web / "gt.zip", "w") as zf:
+        zf.writestr("ISIC_0000001_attribute_globules.png", _png(np.full((4, 4), 255, np.uint8)))
+    cached = root / "data/raw/isic2018_task2/task2_groundtruth.zip"
+    srv, url = _serve(web)
+    try:
+        run = lambda u: subprocess.run([sys.executable, "scripts/07_isic2018_attributes.py",
+                                        "--url", u], cwd=root, capture_output=True, text=True)
+        r = run(f"{url}/moved.html")
+        assert r.returncode != 0 and "did not return a zip" in r.stderr
+        assert not cached.exists()
+        cached.write_text("<!doctype html>")          # bad file left by the old script
+        r = run(f"{url}/gt.zip")
+        assert r.returncode == 0, r.stderr
+        assert zipfile.is_zipfile(cached)
+    finally:
+        srv.shutdown()
