@@ -196,3 +196,13 @@ def test_pipeline(tmp_path):
     r = subprocess.run(f"{py} scripts/06_make_splits.py", shell=True, cwd=root,
                        capture_output=True, text=True)
     assert r.returncode != 0 and "frozen" in (r.stdout + r.stderr)
+
+
+def test_counts_table_survives_nan():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("counts", REPO / "scripts/05_report_counts.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ct = pd.DataFrame({"a": [1.0, float("nan")], "total": [1.0, 2.0]}, index=["MEL", "total"])
+    assert "| total | 0 | 2 |" in mod.table(ct)
+

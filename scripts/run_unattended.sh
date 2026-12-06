@@ -22,7 +22,8 @@ if ! python scripts/04_build_manifest.py --workers 16; then
     exit 1
 fi
 echo "== 5/6 counts  $(date)"
-python scripts/05_report_counts.py
+# only a report: if it fails, say so and carry on (the split and training do not need it)
+python scripts/05_report_counts.py || echo "!! step 5 (counts report) failed — continuing; see the error above"
 echo "== 6/6 frozen split  $(date)"
 if [ -f data/splits/split_v1.csv ]; then echo "split exists (frozen) — kept"; else python scripts/06_make_splits.py; fi
 

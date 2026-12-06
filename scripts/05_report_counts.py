@@ -23,7 +23,7 @@ MIN_GOOD = 1000  # rough guide: below this a class is hard to learn well
 
 
 def table(ct: pd.DataFrame) -> str:
-    ct = ct.copy()
+    ct = ct.fillna(0)   # some pandas versions leave NaN in crosstab margins / empty cells
     ct.index = ct.index.map(str)
     cols = [str(c) for c in ct.columns]
     lines = ["| | " + " | ".join(cols) + " |", "|---|" + "---:|" * len(cols)]
@@ -63,11 +63,12 @@ def main() -> None:
 
     sections = [("2. Class × dataset", "source"), ("3. Class × skin type (Fitzpatrick)", "skin_group"),
                 ("4. Class × ISIC challenge year", "year"), ("5. Class × image type", "image_type")]
+    known = tr[tr.label.notna()]   # the 10 classes; weak labels are counted in section 8
     for title, col in sections:
-        if col not in tr or tr[col].isna().all():
+        if col not in known or known[col].isna().all():
             continue
-        ct = pd.crosstab(tr.label, tr[col].astype(object).fillna("unknown").astype(str), margins=True,
-                         margins_name="total", dropna=False)
+        ct = pd.crosstab(known.label, known[col].astype(object).fillna("unknown").astype(str),
+                         margins=True, margins_name="total", dropna=False)
         out += [f"## {title}\n", table(ct), ""]
 
     if "acral" in tr:
