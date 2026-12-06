@@ -55,7 +55,7 @@ def main() -> None:
         print(f"  pHash distance <= {d}:     {largest(assign_groups(n, none, ph, none, none, d, None, d)[0]):,}")
     print(f"  lesion + patient + md5:   {largest(assign_groups(n, md5, none, les, pat)[0]):,}")
     fam = ["ISIC" if str(s).startswith("ISIC_") else str(src) for s, src in zip(df.source_id, df.source)]
-    print(f"  ALL, current rule (pHash <=1 inside a dataset, <=4 across datasets): "
+    print(f"  ALL, current rule (pHash <=1 inside a dataset unless the patients differ, <=4 across datasets): "
           f"{largest(assign_groups(n, md5, ph, les, pat, 1, fam, 4)[0]):,}")
 
     top = df.patient_id.dropna().value_counts().head(5)

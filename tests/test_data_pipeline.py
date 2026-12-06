@@ -82,6 +82,27 @@ def test_groups_do_not_chain_inside_a_dataset():
     assert g[0] == g[1]
 
 
+def test_phash_does_not_bridge_different_patients():
+    a = 0x0123456789ABCDEF
+    none = [None] * 4
+    # a 1-bit pHash match between two DIFFERENT known patients must not merge their
+    # images (seen on ISIC 2020: low-detail images bridged 126 patients into 13.7k)
+    g, _ = assign_groups(4, none, [a, a ^ 1, None, None], none, ["P1", "P2", "P1", "P2"],
+                         1, ["ISIC"] * 4, 4)
+    assert g[0] == g[2] and g[1] == g[3] and g[0] != g[1]
+    # same patient, or a patient id missing on one side: still linked
+    g, _ = assign_groups(2, none[:2], [a, a ^ 1], none[:2], ["P1", "P1"], 1, ["ISIC"] * 2, 4)
+    assert g[0] == g[1]
+    g, _ = assign_groups(2, none[:2], [a, a ^ 1], none[:2], ["P1", None], 1, ["ISIC"] * 2, 4)
+    assert g[0] == g[1]
+    # an exact copy (md5) is linked even when the patient ids disagree
+    g, _ = assign_groups(2, ["m", "m"], [a, a], none[:2], ["P1", "P2"], 1, ["ISIC"] * 2, 4)
+    assert g[0] == g[1]
+    # across datasets patient ids are unrelated, so the pHash link stays
+    g, _ = assign_groups(2, none[:2], [a, a ^ 1], none[:2], ["P1", "P2"], 1, ["ISIC", "DDI"], 4)
+    assert g[0] == g[1]
+
+
 def test_pipeline(tmp_path):
     root = tmp_path / "repo"
     shutil.copytree(REPO / "scripts", root / "scripts")

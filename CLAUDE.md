@@ -49,3 +49,8 @@
   "Malignant" (no disease, ~65k, mostly ISIC 2020) are `BEN_UNSPEC` / `MAL_UNSPEC`,
   never OBEN / OMAL. They train only the malignant-vs-benign head and are never in
   the 10-class validation / test metrics. Switch off with `weak_labels: false`.
+* **De-duplication rule** (decided 2026-12-06): pHash links are <= 1 bit inside one
+  dataset family (all ISIC is one family) and <= 4 bits across families. Inside a
+  family, a pHash match between two DIFFERENT known patient ids is ignored (low-detail
+  images bridged 126 patients into a 13.7k group). md5 copies are always linked.
+  `run_unattended.sh` stops before the split if a group exceeds `--max-group`.

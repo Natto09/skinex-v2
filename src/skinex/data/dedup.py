@@ -13,6 +13,10 @@ Method
     (similar black vignettes) into one giant group (seen: 74k images at distance 4).
     Across families (ISIC vs Fitzpatrick17k vs DDI ...), where no ids are shared,
     distance <= cross_dist (default 4) is used.
+    Inside one family, a pHash match is NOT used when both images have a patient id
+    and the ids differ: the metadata says they are different people, and such matches
+    are low-detail images (plain skin, lens vignette) that bridged patients into one
+    13.7k group. Exact copies (md5) are still linked regardless of patient id.
     Search uses the pigeonhole trick: split the 64 bits into (max_dist+1) chunks;
     two hashes within max_dist bits must agree exactly on at least one chunk,
     so we only compare images that share a chunk (fast even for 100k+ images).
@@ -99,13 +103,18 @@ def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4
                     yield i, j, dist
 
 
+def _known(v) -> bool:
+    return v is not None and not isinstance(v, float) and str(v) not in ("", "nan", "None")
+
+
 def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optional[int]],
                   lesion_ids: Sequence[Optional[str]], patient_ids: Sequence[Optional[str]],
                   max_dist: int = 1, families: Optional[Sequence[str]] = None,
                   cross_dist: int = 4) -> Tuple[List[int], List[int]]:
     """Return (group_id per image, exact-duplicate cluster id per image).
     families: dataset family per image; pairs from different families may be up to
-    cross_dist bits apart, pairs from one family up to max_dist."""
+    cross_dist bits apart, pairs from one family up to max_dist, and not at all
+    when both have different known patient ids."""
     uf = UnionFind()
     exact = UnionFind()
     for i in range(n):
@@ -122,12 +131,15 @@ def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optio
             first[m] = i
     search = max(max_dist, cross_dist) if families is not None else max_dist
     for i, j, dist in near_duplicate_pairs(phashes, search):
-        if dist <= max_dist or (families is not None and families[i] != families[j]):
+        if families is not None and families[i] != families[j]:
+            uf.union(i, j)
+        elif dist <= max_dist and not (_known(patient_ids[i]) and _known(patient_ids[j])
+                                       and patient_ids[i] != patient_ids[j]):
             uf.union(i, j)
     for ids in (lesion_ids, patient_ids):
         owner = {}
         for i, v in enumerate(ids):
-            if v is None or (isinstance(v, float)) or str(v) in ("", "nan", "None"):
+            if not _known(v):
                 continue
             if v in owner:
                 uf.union(owner[v], i)
