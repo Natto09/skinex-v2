@@ -244,7 +244,7 @@ def _runner(tmp_path, ngpu, **env_extra):
     for f in fake.iterdir():
         f.chmod(0o755)
     env = {**os.environ, "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin",
-           "STALL_SEC": "2", "POLL_SEC": "1", **env_extra}
+           "STALL_SEC": "2", "POLL_SEC": "1", "TORCHRUN": "torchrun", **env_extra}
     r = subprocess.run(["bash", "scripts/run_experiments.sh"], cwd=root, env=env,
                        capture_output=True, text=True, timeout=120)
     return r.stdout + r.stderr

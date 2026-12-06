@@ -29,6 +29,12 @@ flock -n 9 || { echo "experiments are already running — not starting a second 
 [ -f data/splits/split_v1.csv ] || { echo "no data/splits/split_v1.csv — run scripts/run_data_pipeline.sh first"; exit 1; }
 NGPU=$(nvidia-smi -L 2>/dev/null | wc -l || true); [ "$NGPU" -ge 1 ] || NGPU=1
 STALL_SEC=${STALL_SEC:-1800}; POLL_SEC=${POLL_SEC:-60}
+# always the project's venv: a bare `torchrun` once resolved to /usr/bin/torchrun (system
+# torch 2.7, no timm) and every run died at once. TORCHRUN overrides (tests use a fake).
+PY=${PY:-python}; [ -x venv/bin/python ] && PY=venv/bin/python
+read -r -a TORCHRUN <<< "${TORCHRUN:-$PY -m torch.distributed.run}"
+"$PY" -c "import torch; print('== torch', torch.__version__, '| CUDA', torch.version.cuda, '|',
+  f'{torch.cuda.device_count()} GPU(s) usable' if torch.cuda.is_available() else 'NO usable GPU')" || true
 CONFIGS=${CONFIGS:-"convnextv2_base_384 eva02_base_448 dinov2_vitb_392 effnetv2_m_384 swinv2_base_384"}
 
 run_name() {  # a screening run (EPOCHS=n) gets its own name, so it never blocks a full run
@@ -54,10 +60,10 @@ train_one() {
   local pid age
   mkdir -p "$run"; touch "$run/heartbeat"
   if [ "$gpu" = all ]; then
-    setsid torchrun --standalone --nproc_per_node="$NGPU" scripts/train.py "$@" \
+    setsid "${TORCHRUN[@]}" --standalone --nproc_per_node="$NGPU" scripts/train.py "$@" \
       > >(sed -u "s/^/[$tag] /") 2>&1 &
   else
-    CUDA_VISIBLE_DEVICES=$gpu setsid torchrun --standalone --nproc_per_node=1 scripts/train.py \
+    CUDA_VISIBLE_DEVICES=$gpu setsid "${TORCHRUN[@]}" --standalone --nproc_per_node=1 scripts/train.py \
       "$@" --set "accum_scale=$NGPU" > >(sed -u "s/^/[$tag] /") 2>&1 &
   fi
   pid=$!
@@ -126,4 +132,4 @@ else
 fi
 
 echo "== choosing the best combination  $(date)"
-python scripts/select_ensemble.py
+"$PY" scripts/select_ensemble.py

@@ -15,17 +15,19 @@ mkdir -p outputs/logs
 exec 9>outputs/.unattended.lock
 flock -n 9 || { echo "already running — not starting a second copy"; exit 1; }
 
+PY=python; [ -x venv/bin/python ] && PY=venv/bin/python   # the project's venv, even if not activated
+
 echo "== 4/6 merge + remove duplicates  $(date)"
-if ! python scripts/04_build_manifest.py --workers 16; then
+if ! "$PY" scripts/04_build_manifest.py --workers 16; then
     echo "== step 4 stopped — running the group diagnosis so the cause is in this log  $(date)"
-    python scripts/diagnose_groups.py || true
+    "$PY" scripts/diagnose_groups.py || true
     exit 1
 fi
 echo "== 5/6 counts  $(date)"
 # only a report: if it fails, say so and carry on (the split and training do not need it)
-python scripts/05_report_counts.py || echo "!! step 5 (counts report) failed — continuing; see the error above"
+"$PY" scripts/05_report_counts.py || echo "!! step 5 (counts report) failed — continuing; see the error above"
 echo "== 6/6 frozen split  $(date)"
-if [ -f data/splits/split_v1.csv ]; then echo "split exists (frozen) — kept"; else python scripts/06_make_splits.py; fi
+if [ -f data/splits/split_v1.csv ]; then echo "split exists (frozen) — kept"; else "$PY" scripts/06_make_splits.py; fi
 
 echo "== training (EPOCHS=${EPOCHS:-12})  $(date)"
 EPOCHS=${EPOCHS:-12} bash scripts/run_experiments.sh
