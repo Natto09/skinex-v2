@@ -106,7 +106,8 @@ def test_pipeline(tmp_path):
     for k, d1 in enumerate(["Benign"] * 4 + ["Malignant"] * 4):
         iid = f"ISIC_{910 + k:07d}"
         _img(isic / "images" / f"{iid}.jpg", seed=910 + k)
-        rows.append({**rows[0], **weak, "isic_id": iid, "diagnosis_1": d1})
+        rows.append({**rows[0], **weak, "isic_id": iid, "diagnosis_1": d1,
+                     "challenge_year": None})  # no year -> Int64 NA in step 5
     pd.DataFrame(rows).to_csv(isic / "isic_metadata.csv", index=False)
 
     # external test set that contains a copy of a training image

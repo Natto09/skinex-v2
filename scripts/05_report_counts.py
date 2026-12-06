@@ -40,7 +40,7 @@ def main() -> None:
     if "year" in df:
         df["year"] = pd.to_numeric(df.year, errors="coerce").astype("Int64")
     weak = df[df.label.isin(WEAK_LABELS) & (df.role == "train")]
-    df["label"] = pd.Categorical(df.label, CLASSES)  # weak labels -> NaN, reported in section 8
+    df["label"] = pd.Categorical(df.label.where(df.label.isin(CLASSES)), CLASSES)  # weak -> NaN (section 8)
     tr = df[df.role == "train"]
     ext = df[df.role == "external_test"]
 
@@ -66,7 +66,7 @@ def main() -> None:
     for title, col in sections:
         if col not in tr or tr[col].isna().all():
             continue
-        ct = pd.crosstab(tr.label, tr[col].fillna("unknown").astype(str), margins=True,
+        ct = pd.crosstab(tr.label, tr[col].astype(object).fillna("unknown").astype(str), margins=True,
                          margins_name="total", dropna=False)
         out += [f"## {title}\n", table(ct), ""]
 
