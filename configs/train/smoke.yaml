@@ -9,3 +9,5 @@ warmup_epochs: 0.5
 num_workers: 0
 ema_decay: 0.9
 tta: [none, hflip]
+require_gpu: false
+log_every: 1

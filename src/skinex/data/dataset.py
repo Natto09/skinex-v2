@@ -82,8 +82,8 @@ def select(df: pd.DataFrame, part: str, val_fold: int) -> pd.DataFrame:
 class SkinDataset(Dataset):
     def __init__(self, df: pd.DataFrame, root: Path, transform) -> None:
         self.paths = [str(root / p) for p in df.path]
-        self.y = torch.as_tensor(df.y.values, dtype=torch.long)
-        self.mal = torch.as_tensor(df.mal.values, dtype=torch.float32)
+        self.y = torch.tensor(df.y.values, dtype=torch.long)
+        self.mal = torch.tensor(df.mal.values, dtype=torch.float32)
         a = df[[f"attr_{x}" for x in ATTRIBUTES]].to_numpy(dtype=np.float32)
         self.attr_mask = torch.as_tensor(~np.isnan(a), dtype=torch.float32)  # 1 = label known
         self.attr = torch.as_tensor(np.nan_to_num(a), dtype=torch.float32)

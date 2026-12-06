@@ -43,6 +43,8 @@ class TrainConfig:
     # pair expert: train / select only on these classes, e.g. [MEL, NV]
     train_classes: Optional[List[str]] = None
     weak_labels: bool = True          # also train the malignant head on "Benign"/"Malignant"-only images
+    require_gpu: bool = True          # refuse to train on CPU (a silent CPU fallback took 15 h for < 1 epoch)
+    log_every: int = 200              # progress line every N training steps (0 = off)
 
     def __post_init__(self) -> None:
         if self.tta is None:

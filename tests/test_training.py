@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -147,6 +148,7 @@ def test_train_resume_warmstart_ensemble_promote(project):
     for f in ("last.pt", "best.pt", "preds_val.csv", "preds_test.csv", "metrics_test.json"):
         assert (run / f).exists(), f
     assert len((run / "history.jsonl").read_text().splitlines()) == 2
+    assert "epoch 0 step 1/" in out and (run / "heartbeat").exists()   # progress + watchdog heartbeat
     assert "weak-label 7)" in out   # weak images in the train folds are trained on (3 are in the val fold) ...
     for part in ("val", "test"):                       # ... but never evaluated
         assert not pd.read_csv(run / f"preds_{part}.csv").label.str.endswith("_UNSPEC").any()
@@ -212,3 +214,34 @@ def test_pair_experts_and_layer_stack(project):
     r = subprocess.run([sys.executable, "scripts/promote.py", "outputs/stacks/st"], cwd=root,
                        capture_output=True, text=True)
     assert r.returncode in (0, 1) and ("ACCEPTED" in r.stdout or "REJECTED" in r.stdout), r.stderr
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason="checks the no-GPU refusal")
+def test_refuses_to_train_on_cpu(project):
+    r = subprocess.run([sys.executable, "scripts/train.py", "--config", "configs/train/smoke.yaml",
+                        "--set", "name=cpu", "--set", "require_gpu=true"],
+                       cwd=project, capture_output=True, text=True)
+    assert r.returncode != 0 and "no usable GPU" in r.stderr
+
+
+def test_stall_watchdog_stops_a_hung_run(tmp_path):
+    """A run that stops touching its heartbeat is killed and the next model starts."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "scripts/run_experiments.sh", root / "scripts")
+    (root / "scripts/select_ensemble.py").write_text("print('ensemble ran')\n")
+    (root / "data/splits").mkdir(parents=True)
+    (root / "data/splits/split_v1.csv").write_text("x\n")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    # fake torchrun: model "hang" goes silent forever, model "ok" finishes at once
+    (fake / "torchrun").write_text("#!/usr/bin/env bash\n"
+                                   'case "$*" in *hang*) sleep 600;; *) echo trained;; esac\n')
+    (fake / "torchrun").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin", "SMOKE": "0",
+           "CONFIGS": "hang ok", "STALL_SEC": "2", "POLL_SEC": "1"}
+    r = subprocess.run(["bash", "scripts/run_experiments.sh"], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert "hang: no progress" in r.stdout and "hang FAILED" in r.stdout, r.stdout + r.stderr
+    assert "trained" in r.stdout and "ensemble ran" in r.stdout
+

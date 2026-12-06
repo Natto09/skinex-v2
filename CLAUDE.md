@@ -54,3 +54,7 @@
   family, a pHash match between two DIFFERENT known patient ids is ignored (low-detail
   images bridged 126 patients into a 13.7k group). md5 copies are always linked.
   `run_unattended.sh` stops before the split if a group exceeds `--max-group`.
+* **Training safety nets** (decided 2026-12-06, after a run sat 15 h on CPU without
+  one epoch): training refuses to run without a GPU (`require_gpu: true`); a progress
+  line is logged every `log_every` steps; `run_experiments.sh` runs a 2,000-image smoke
+  test first and stops any run whose heartbeat is silent for 30 min (`STALL_SEC`).

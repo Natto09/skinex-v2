@@ -63,11 +63,14 @@ HEAD_ACT = {"cls": lambda t: torch.softmax(t, 1), "ovr": torch.sigmoid, "mal": t
 
 
 @torch.no_grad()
-def predict(model, loader, device, tta: List[str]) -> Dict[str, np.ndarray]:
-    """TTA-averaged outputs of every head: cls (N,10) ovr (N,10) mal (N,) attr (N,5)."""
+def predict(model, loader, device, tta: List[str], beat=None) -> Dict[str, np.ndarray]:
+    """TTA-averaged outputs of every head: cls (N,10) ovr (N,10) mal (N,) attr (N,5).
+    beat: optional callable run every 20 batches (heartbeat for the stall watchdog)."""
     model.eval()
     out: Dict[str, list] = {k: [] for k in HEAD_ACT}
-    for x, *_ in loader:
+    for b, (x, *_) in enumerate(loader):
+        if beat is not None and b % 20 == 0:
+            beat()
         x = x.to(device, non_blocking=True)
         acc: Dict[str, torch.Tensor] = {}
         for view in tta:
@@ -82,7 +85,7 @@ def predict(model, loader, device, tta: List[str]) -> Dict[str, np.ndarray]:
 
 
 def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, device, mean,
-                     std) -> Dict:
+                     std, beat=None) -> Dict:
     """Write preds_<part>.csv + metrics_<part>.json for val / test / external_test."""
     results = {}
     tf = eval_transform(cfg.img_size, mean, std)
@@ -92,7 +95,7 @@ def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, dev
             continue
         loader = DataLoader(SkinDataset(df, root, tf), batch_size=cfg.batch_size * 2,
                             num_workers=cfg.num_workers, pin_memory=device.type == "cuda")
-        heads = predict(model, loader, device, cfg.tta)
+        heads = predict(model, loader, device, cfg.tta, beat)
         preds_to_frame(df, heads["cls"], heads).to_csv(run / f"preds_{part}.csv", index=False)
         # a pair expert predicts every image (the stack needs that) but is scored on its pair
         own = df.label.isin(cfg.train_classes).to_numpy() if cfg.train_classes else np.ones(len(df), bool)
@@ -130,6 +133,12 @@ def make_loss(cfg: TrainConfig, weights: torch.Tensor):
 def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     rank, world, local = _dist_info()
     device = torch.device(f"cuda:{local}" if torch.cuda.is_available() else "cpu")
+    if device.type == "cpu" and cfg.require_gpu:
+        raise RuntimeError(
+            f"no usable GPU: torch {torch.__version__} (built for CUDA {torch.version.cuda}) "
+            "reports torch.cuda.is_available() == False. Check nvidia-smi and install a torch "
+            "build that matches the driver's CUDA version; use --set require_gpu=false only "
+            "for a deliberate CPU run.")
     if device.type == "cuda":
         torch.cuda.set_device(device)
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -141,9 +150,16 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         run.mkdir(parents=True, exist_ok=True)
         (run / "config.json").write_text(json.dumps(cfg.to_dict(), indent=1))
 
+    heartbeat = run / "heartbeat"   # touched while working; run_experiments.sh kills a stalled run
+
+    def beat() -> None:
+        if main:
+            heartbeat.touch()
+
     def log(msg: str) -> None:
         if main:
             print(msg, flush=True)
+            beat()
 
     # data
     df_all = load_split(cfg.split, root, cfg.weak_labels)
@@ -156,7 +172,8 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     if cfg.max_train_images and len(tr) > cfg.max_train_images:
         tr = tr.sample(cfg.max_train_images, random_state=cfg.seed).reset_index(drop=True)
     log(f"train {len(tr):,} (weak-label {int((tr.y < 0).sum()):,}) | val {len(va):,} | "
-        f"world {world} | device {device}")
+        f"world {world} | device {device}"
+        + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""))
 
     # model
     model = create_model(cfg.model, cfg.pretrained, cfg.drop_path, cfg.img_size,
@@ -217,6 +234,11 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         running, n_seen = 0.0, 0
         opt.zero_grad(set_to_none=True)
         for step, batch in enumerate(train_dl):
+            if cfg.log_every and step % cfg.log_every == 0 and step:
+                rate = step / (time.time() - t0)
+                log(f"  epoch {epoch} step {step}/{len(train_dl)}  {rate:.2f} it/s  "
+                    f"loss {running / max(1, n_seen):.4f}  "
+                    f"ETA {(len(train_dl) - step) / rate / 60:.0f} min")
             x, y, mal, a, am = (t.to(device, non_blocking=True) for t in batch)
             sync = (step + 1) % cfg.grad_accum == 0 or step + 1 == len(train_dl)
             # only all-reduce gradients on the micro-step that updates the weights
@@ -238,7 +260,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         # validation on rank 0 with the EMA weights (the ones we keep)
         score = None
         if main:
-            probs = predict(ema.module, val_dl, device, ["none"])["cls"]
+            probs = predict(ema.module, val_dl, device, ["none"], beat)["cls"]
             m = compute_metrics(va.y.values, probs, va.skin_group.values)
             score = selection_score(m)
             improved = score > best_score
@@ -275,7 +297,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         log("predicting val / test / external with the best checkpoint (TTA) ...")
         final = create_model(cfg.model, False, 0.0, cfg.img_size).to(device)
         final.load_state_dict(torch.load(best, map_location="cpu", weights_only=True)["ema"])
-        results = save_predictions(cfg, final, df_all, root, run, device, mean, std)
+        results = save_predictions(cfg, final, df_all, root, run, device, mean, std, beat)
         for part, m in results.items():
             log(f"\n### {part}\n{summary_table(m)}")
     if world > 1:
