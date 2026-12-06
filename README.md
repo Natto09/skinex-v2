@@ -9,7 +9,11 @@ AI screening for skin lesions: 10 classes, built to work on light **and** dark s
 
 ```bash
 source venv/bin/activate
+# torch must match the GPU driver: nvidia-smi shows "CUDA Version: 12.8" -> cu128 wheels.
+# A plain `pip install torch` may bring a newer CUDA build that cannot use the GPU.
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.device_count())"  # want: True 2
 nohup bash scripts/run_data_pipeline.sh > outputs/logs/data_pipeline.log 2>&1 &
 tail -f outputs/logs/data_pipeline.log
 ```

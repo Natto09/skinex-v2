@@ -1,3 +1,4 @@
+# torch: install the build that matches the GPU driver first (see README section 1)
 torch>=2.1
 torchvision>=0.16
 timm>=1.0

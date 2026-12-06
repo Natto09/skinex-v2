@@ -61,3 +61,6 @@
 * **GPU use** (decided 2026-12-06): `run_experiments.sh` MODE=auto — with 2+ models
   waiting, each GPU trains its own model from a shared queue (`accum_scale` keeps the
   effective batch the same); with one model left, all GPUs train it together (DDP).
+* **PyTorch build** (found 2026-12-06): the HPC driver supports CUDA 12.8, so torch
+  comes from the cu128 index (`torch 2.11.0+cu128`). The default pip wheel was
+  cu132, which cannot use the GPU and made training fall back to CPU.
