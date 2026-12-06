@@ -54,6 +54,16 @@ def test_tta_override():
         load_config(None, ["tta=sideways"])
 
 
+def test_balanced_subsample_keeps_rare_classes():
+    from skinex.data.dataset import balanced_subsample
+    df = pd.DataFrame({"y": [5] * 900 + [-1] * 500 + [7] * 30 + [0] * 70})
+    sub = balanced_subsample(df, 400, seed=0)
+    n = sub.y.value_counts()
+    assert len(sub) <= 400 and n[7] == 30 and n[0] == 70      # rare classes kept whole
+    assert n[5] == n[-1] == (400 - 100) // 2                   # common ones share the rest
+    assert len(balanced_subsample(df, 5000, 0)) == len(df)
+
+
 def test_class_weights():
     w = class_weights([0, 0, 0, 0, 1], power=1.0, n_classes=3)
     assert w[2] == 0 and w[1] > w[0] and abs(w[:2].mean() - 1) < 1e-6
@@ -275,13 +285,14 @@ def test_stall_watchdog_stops_a_hung_run(tmp_path):
 
 
 def test_two_gpus_train_different_models_in_parallel(tmp_path):
-    out = _runner(tmp_path, 2, CONFIGS="a b c")
+    out = _runner(tmp_path, 2, CONFIGS="a b c", EPOCHS="8", MAX_TRAIN="30000")
     assert "3 model(s) to train, 2 GPU(s), mode: parallel" in out, out
     # smoke test on each GPU separately, then every model once, on one GPU, same effective batch
     assert "[smoke_gpu0] trained gpu=0" in out and "[smoke_gpu1] trained gpu=1" in out
     for m in "abc":
-        assert out.count(f"== {m} finished") == 1, out
-        assert f"name={m} --set accum_scale=2" in out
+        assert out.count(f"== {m}_e8_n30k finished") == 1, out
+        assert (f"name={m}_e8_n30k --set epochs=8 --set max_train_images=30000 "
+                "--set accum_scale=2") in out
     assert {ln.split("gpu=")[1][0] for ln in out.splitlines() if "] trained gpu=" in ln} == {"0", "1"}
     # a single remaining model uses both GPUs together
     out = _runner(tmp_path / "one", 2, CONFIGS="a", SMOKE="0")

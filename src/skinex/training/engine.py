@@ -19,8 +19,8 @@ from timm.utils import ModelEmaV3
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, DistributedSampler
 
-from skinex.data.dataset import (SkinDataset, class_weights, eval_transform, load_split,
-                                 select, train_transform)
+from skinex.data.dataset import (SkinDataset, balanced_subsample, class_weights,
+                                 eval_transform, load_split, select, train_transform)
 from skinex.data.taxonomy import CLASSES
 from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
 from skinex.training.config import TrainConfig
@@ -55,6 +55,31 @@ def _autocast(device: torch.device):
 
 def _unwrap(m):
     return m.module if isinstance(m, DDP) else m
+
+
+def _fits_without_checkpointing(model, cfg: TrainConfig, device, fmt):
+    """One forward + backward of a full batch without gradient checkpointing. Fits if the
+    peak plus AdamW moments and the EMA copy (3 x fp32 weights) stays under 85% of the GPU.
+    Returns (fits, peak bytes or None on out-of-memory)."""
+    model.backbone.set_grad_checkpointing(False)
+    model.eval()   # no BatchNorm statistic updates from the random probe batch
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    peak = None
+    try:
+        x = torch.randn(cfg.batch_size, 3, cfg.img_size, cfg.img_size, device=device)
+        with _autocast(device):
+            loss = sum(v.float().mean() for v in model(x.contiguous(memory_format=fmt)).values())
+        loss.backward()
+        peak = torch.cuda.max_memory_allocated(device)
+    except torch.cuda.OutOfMemoryError:
+        pass
+    model.zero_grad(set_to_none=True)
+    x = loss = None
+    torch.cuda.empty_cache()
+    extra = 3 * sum(p.numel() * 4 for p in model.parameters())
+    total = torch.cuda.get_device_properties(device).total_memory
+    return peak is not None and peak + extra < 0.85 * total, peak
 
 
 # ----------------------------------------------------------------------------- predict
@@ -143,6 +168,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         torch.cuda.set_device(device)
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True   # fixed image size -> pick the fastest kernels
     _seed(cfg.seed + rank)
     main = rank == 0
     run = root / cfg.run_dir
@@ -170,7 +196,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         va = va[va.label.isin(cfg.train_classes)].reset_index(drop=True)
         log(f"pair expert for {cfg.train_classes}")
     if cfg.max_train_images and len(tr) > cfg.max_train_images:
-        tr = tr.sample(cfg.max_train_images, random_state=cfg.seed).reset_index(drop=True)
+        tr = balanced_subsample(tr, cfg.max_train_images, cfg.seed)
     log(f"train {len(tr):,} (weak-label {int((tr.y < 0).sum()):,}) | val {len(va):,} | "
         f"world {world} | device {device}"
         + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""))
@@ -186,6 +212,13 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
             log(f"warm-start: {note}")
         log(f"warm-started from {cfg.init_from}")
     model.to(device)
+    fmt = torch.channels_last if cfg.channels_last and device.type == "cuda" else torch.contiguous_format
+    model.to(memory_format=fmt)
+    if cfg.grad_checkpointing and cfg.auto_checkpointing and device.type == "cuda" and world == 1:
+        fits, peak = _fits_without_checkpointing(model, cfg, device, fmt)
+        model.backbone.set_grad_checkpointing(not fits)
+        log(f"gradient checkpointing {'off' if fits else 'on'} "
+            f"(probe without it: {'out of memory' if peak is None else f'{peak / 2**30:.1f} GB'})")
     ema = ModelEmaV3(model, decay=cfg.ema_decay)
     ddp_model = DDP(model, device_ids=[local] if device.type == "cuda" else None) if world > 1 else model
 
@@ -241,6 +274,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
                     f"loss {running / max(1, n_seen):.4f}  "
                     f"ETA {(len(train_dl) - step) / rate / 60:.0f} min")
             x, y, mal, a, am = (t.to(device, non_blocking=True) for t in batch)
+            x = x.contiguous(memory_format=fmt)
             sync = (step + 1) % accum == 0 or step + 1 == len(train_dl)
             # only all-reduce gradients on the micro-step that updates the weights
             ctx = ddp_model.no_sync() if world > 1 and not sync else contextlib.nullcontext()

@@ -64,3 +64,8 @@
 * **PyTorch build** (found 2026-12-06): the HPC driver supports CUDA 12.8, so torch
   comes from the cu128 index (`torch 2.11.0+cu128`). The default pip wheel was
   cu132, which cannot use the GPU and made training fall back to CPU.
+* **Screening round** (decided 2026-12-06): candidate models are compared on a
+  class-balanced 30k subsample for 8 epochs (`run_unattended.sh` defaults; every
+  rare-class image is kept). Only the winner(s) get a full-data run (`MAX_TRAIN=0`).
+  Speed-ups: channels_last, cudnn.benchmark, and gradient checkpointing switched off
+  automatically on one GPU when a probe batch shows it fits in memory.

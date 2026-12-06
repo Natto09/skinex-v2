@@ -28,13 +28,15 @@ class TrainConfig:
     class_weight_power: float = 0.5  # 0 = no weighting, 1 = full inverse frequency
     ema_decay: float = 0.999
     grad_checkpointing: bool = False
+    auto_checkpointing: bool = True  # 1 GPU: switch checkpointing off when memory allows (faster)
+    channels_last: bool = True       # faster convolutions on the GPU
     patience: int = 8                # early stop after N epochs without val improvement
     split: str = "data/splits/split_v1.csv"
     val_fold: int = 0
     num_workers: int = 8
     seed: int = 42
     init_from: Optional[str] = None  # warm-start: checkpoint of the current champion
-    max_train_images: int = 0        # >0: subsample (quick screening runs / tests)
+    max_train_images: int = 0        # >0: class-balanced subsample (screening runs / tests)
     out_dir: str = "outputs/runs"
     tta: List[str] = None            # test-time augmentation views
     # extra heads (multi-task). 0 switches a head's loss off.

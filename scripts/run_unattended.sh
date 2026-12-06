@@ -3,7 +3,8 @@
 # every candidate model (screening round) -> best ensemble. Runs on its own:
 #
 #   nohup bash scripts/run_unattended.sh > outputs/logs/unattended.log 2>&1 &
-#   EPOCHS=20 nohup bash scripts/run_unattended.sh > outputs/logs/unattended.log 2>&1 &
+#   EPOCHS=20 MAX_TRAIN=0 nohup bash scripts/run_unattended.sh > outputs/logs/unattended.log 2>&1 &
+# Default = screening round: 8 epochs on a class-balanced 30k subsample (MAX_TRAIN=0 = all).
 #
 # Stops BEFORE making the split if step 4 finds a giant group; the group diagnosis
 # (diagnose_groups.py) is then run automatically and printed in the same log.
@@ -29,6 +30,6 @@ echo "== 5/6 counts  $(date)"
 echo "== 6/6 frozen split  $(date)"
 if [ -f data/splits/split_v1.csv ]; then echo "split exists (frozen) — kept"; else "$PY" scripts/06_make_splits.py; fi
 
-echo "== training (EPOCHS=${EPOCHS:-12})  $(date)"
-EPOCHS=${EPOCHS:-12} bash scripts/run_experiments.sh
+echo "== training (EPOCHS=${EPOCHS:-8}, MAX_TRAIN=${MAX_TRAIN:-30000})  $(date)"
+EPOCHS=${EPOCHS:-8} MAX_TRAIN=${MAX_TRAIN:-30000} bash scripts/run_experiments.sh
 echo "== all done  $(date)"

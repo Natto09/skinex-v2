@@ -3,6 +3,8 @@
 #
 #   nohup bash scripts/run_experiments.sh > outputs/logs/experiments.log 2>&1 &
 #   EPOCHS=12 bash scripts/run_experiments.sh            # quicker screening round
+#   EPOCHS=8 MAX_TRAIN=30000 bash scripts/run_experiments.sh   # screening on a class-balanced
+#                                         # 30k subsample (all rare-class images kept)
 #   CONFIGS="convnextv2_base_384 eva02_base_448" bash scripts/run_experiments.sh
 #
 # Safe to re-run: finished runs are skipped, interrupted runs resume from last.pt.
@@ -37,8 +39,11 @@ read -r -a TORCHRUN <<< "${TORCHRUN:-$PY -m torch.distributed.run}"
   f'{torch.cuda.device_count()} GPU(s) usable' if torch.cuda.is_available() else 'NO usable GPU')" || true
 CONFIGS=${CONFIGS:-"convnextv2_base_384 eva02_base_448 dinov2_vitb_392 effnetv2_m_384 swinv2_base_384"}
 
-run_name() {  # a screening run (EPOCHS=n) gets its own name, so it never blocks a full run
-  if [ -n "${EPOCHS:-}" ]; then echo "${1}_e${EPOCHS}"; else echo "$1"; fi
+run_name() {  # a screening run (EPOCHS / MAX_TRAIN) gets its own name, never blocks a full run
+  local n=$1
+  [ -z "${EPOCHS:-}" ] || n="${n}_e${EPOCHS}"
+  [ "${MAX_TRAIN:-0}" = 0 ] || n="${n}_n$((MAX_TRAIN / 1000))k"
+  echo "$n"
 }
 PENDING=()
 for c in $CONFIGS; do
@@ -84,7 +89,8 @@ train_one() {
 train_model() {  # <config> <gpu>
   local name extra=()
   name=$(run_name "$1")
-  [ -z "${EPOCHS:-}" ] || extra=(--set "epochs=$EPOCHS")
+  [ -z "${EPOCHS:-}" ] || extra+=(--set "epochs=$EPOCHS")
+  [ "${MAX_TRAIN:-0}" = 0 ] || extra+=(--set "max_train_images=$MAX_TRAIN")
   echo "== training $name on GPU(s) $2  $(date)"
   if train_one "$name" "$2" "outputs/runs/$name" --config "configs/train/$1.yaml" \
        --set "name=$name" "${extra[@]}"; then

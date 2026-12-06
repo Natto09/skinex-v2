@@ -100,6 +100,24 @@ class SkinDataset(Dataset):
         return self.transform(img), self.y[i], self.mal[i], self.attr[i], self.attr_mask[i]
 
 
+def balanced_subsample(df: pd.DataFrame, n: int, seed: int) -> pd.DataFrame:
+    """About n rows, keeping every image of the rare classes: each class (weak labels,
+    y = -1, count as one) is capped at the same number, chosen so the total is <= n.
+    A plain random sample would cut DF / VASC / OMAL as hard as NV."""
+    if len(df) <= n:
+        return df.reset_index(drop=True)
+    sizes = df.y.value_counts()
+    lo, hi = 0, int(sizes.max())
+    while lo < hi:                       # largest cap with sum(min(size, cap)) <= n
+        mid = (lo + hi + 1) // 2
+        if int(np.minimum(sizes, mid).sum()) <= n:
+            lo = mid
+        else:
+            hi = mid - 1
+    parts = [g if len(g) <= lo else g.sample(lo, random_state=seed) for _, g in df.groupby("y")]
+    return pd.concat(parts).sample(frac=1, random_state=seed).reset_index(drop=True)
+
+
 def class_weights(labels: Sequence[int], power: float, n_classes: int = len(CLASSES),
                   device: Optional[torch.device] = None) -> torch.Tensor:
     """w_c ∝ (1 / n_c) ** power, normalised to mean 1. Classes with 0 images get weight 0.
