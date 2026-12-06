@@ -62,11 +62,22 @@ def load_isic() -> pd.DataFrame:
     })
 
 
+def families(df: pd.DataFrame) -> list:
+    """Dataset family: every ISIC image (any collection) is one family, because ISIC
+    lesion / patient ids already link its images; each external dataset is its own."""
+    return ["ISIC" if str(s).startswith("ISIC_") else str(src)
+            for s, src in zip(df.source_id, df.source)]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=16)
-    ap.add_argument("--max-dist", type=int, default=4,
-                    help="max pHash bit difference to count as near-duplicate")
+    ap.add_argument("--max-dist", type=int, default=1,
+                    help="max pHash bit difference for near-duplicates inside one dataset family")
+    ap.add_argument("--cross-dist", type=int, default=4,
+                    help="max pHash bit difference between different dataset families")
+    ap.add_argument("--max-group", type=int, default=2000,
+                    help="stop if a group gets bigger than this (chained near-duplicates)")
     args = ap.parse_args()
     PROC.mkdir(parents=True, exist_ok=True)
 
@@ -100,7 +111,8 @@ def main() -> None:
     groups, exact = assign_groups(
         len(df), list(df.md5),
         [int(h, 16) if isinstance(h, str) else None for h in df.phash],
-        [clean(v) for v in df.lesion_id], [clean(v) for v in df.patient_id], args.max_dist)
+        [clean(v) for v in df.lesion_id], [clean(v) for v in df.patient_id], args.max_dist,
+        families(df), args.cross_dist)
     df["group_id"] = groups
     df["exact_id"] = exact
 
@@ -143,10 +155,11 @@ def main() -> None:
     print(f"\nKept {len(df):,} images in {len(gs):,} groups "
           f"(largest group {gs.max()} images)")
     print(rem.reason.value_counts().to_string())
-    if gs.max() > 500:
-        print("warning: a very large group — check data/processed/manifest.csv; "
-              "consider a smaller --max-dist")
     print(f"-> {PROC / 'manifest.csv'}")
+    if gs.max() > args.max_group:
+        sys.exit(f"STOP: largest group has {gs.max():,} images (> --max-group {args.max_group}). "
+                 "Near-duplicates are probably chaining; run scripts/diagnose_groups.py "
+                 "before making the split.")
 
 
 if __name__ == "__main__":

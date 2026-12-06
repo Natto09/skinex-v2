@@ -7,7 +7,12 @@ visually near-identical) always go to the SAME split.
 
 Method
   * md5 of decoded pixels  -> exact duplicates
-  * 64-bit perceptual hash (pHash) -> near duplicates, Hamming distance <= max_dist.
+  * 64-bit perceptual hash (pHash) -> near duplicates. Inside one dataset family only
+    distance <= max_dist (default 1): within ISIC, lesion / patient ids already link
+    images of one lesion, and looser pHash links chain unrelated dermoscopy images
+    (similar black vignettes) into one giant group (seen: 74k images at distance 4).
+    Across families (ISIC vs Fitzpatrick17k vs DDI ...), where no ids are shared,
+    distance <= cross_dist (default 4) is used.
     Search uses the pigeonhole trick: split the 64 bits into (max_dist+1) chunks;
     two hashes within max_dist bits must agree exactly on at least one chunk,
     so we only compare images that share a chunk (fast even for 100k+ images).
@@ -61,8 +66,9 @@ def hash_images(paths: Sequence[str], workers: int = 8) -> List[Tuple[Optional[s
         return list(ex.map(_hash_one, paths, chunksize=64))
 
 
-def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4) -> Iterable[Tuple[int, int]]:
-    """Yield index pairs (i, j) whose 64-bit hashes differ in <= max_dist bits."""
+def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4
+                         ) -> Iterable[Tuple[int, int, int]]:
+    """Yield (i, j, distance) for hashes that differ in <= max_dist bits."""
     n_chunks = max_dist + 1
     bits = 64 // n_chunks
     buckets: Dict[Tuple[int, int], List[int]] = defaultdict(list)
@@ -87,15 +93,19 @@ def near_duplicate_pairs(hashes: Sequence[Optional[int]], max_dist: int = 4) -> 
                 i, j = idx[a], idx[b]
                 if (i, j) in seen:
                     continue
-                if bin(ha ^ hashes[j]).count("1") <= max_dist:
+                dist = bin(ha ^ hashes[j]).count("1")
+                if dist <= max_dist:
                     seen.add((i, j))
-                    yield i, j
+                    yield i, j, dist
 
 
 def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optional[int]],
                   lesion_ids: Sequence[Optional[str]], patient_ids: Sequence[Optional[str]],
-                  max_dist: int = 4) -> Tuple[List[int], List[int]]:
-    """Return (group_id per image, exact-duplicate cluster id per image)."""
+                  max_dist: int = 1, families: Optional[Sequence[str]] = None,
+                  cross_dist: int = 4) -> Tuple[List[int], List[int]]:
+    """Return (group_id per image, exact-duplicate cluster id per image).
+    families: dataset family per image; pairs from different families may be up to
+    cross_dist bits apart, pairs from one family up to max_dist."""
     uf = UnionFind()
     exact = UnionFind()
     for i in range(n):
@@ -110,8 +120,10 @@ def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optio
             exact.union(first[m], i)
         else:
             first[m] = i
-    for i, j in near_duplicate_pairs(phashes, max_dist):
-        uf.union(i, j)
+    search = max(max_dist, cross_dist) if families is not None else max_dist
+    for i, j, dist in near_duplicate_pairs(phashes, search):
+        if dist <= max_dist or (families is not None and families[i] != families[j]):
+            uf.union(i, j)
     for ids in (lesion_ids, patient_ids):
         owner = {}
         for i, v in enumerate(ids):

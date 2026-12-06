@@ -16,7 +16,7 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from skinex.data.dedup import near_duplicate_pairs  # noqa: E402
+from skinex.data.dedup import assign_groups, near_duplicate_pairs  # noqa: E402
 from skinex.data.taxonomy import (BENIGN_UNSPECIFIED, CLASSES, MALIGNANT_UNSPECIFIED,  # noqa: E402
                                   is_malignant_label, map_ddi, map_isic)
 
@@ -64,7 +64,22 @@ def test_ddi_mapping():
 
 def test_near_duplicates():
     h = [0x0123456789ABCDEF, 0x0123456789ABCDEF ^ 0b1011, 0xFFFF0000FFFF0000, None]
-    assert list(near_duplicate_pairs(h, max_dist=4)) == [(0, 1)]
+    assert list(near_duplicate_pairs(h, max_dist=4)) == [(0, 1, 3)]
+
+
+def test_groups_do_not_chain_inside_a_dataset():
+    # a chain a-b-c-d, each step 2 bits apart: inside ISIC it must NOT become one group
+    a = 0x0123456789ABCDEF
+    chain = [a, a ^ 0b11, a ^ 0b1111, a ^ 0b111111]
+    none = [None] * 4
+    g, _ = assign_groups(4, none, chain, none, none, 1, ["ISIC"] * 4, 4)
+    assert len(set(g)) == 4
+    # the same 2-bit pair across datasets (ISIC vs DDI) IS linked: a re-saved copy
+    g, _ = assign_groups(2, none[:2], chain[:2], none[:2], none[:2], 1, ["ISIC", "DDI"], 4)
+    assert g[0] == g[1]
+    # 1 bit apart inside one dataset is still a near-duplicate
+    g, _ = assign_groups(2, none[:2], [a, a ^ 1], none[:2], none[:2], 1, ["ISIC", "ISIC"], 4)
+    assert g[0] == g[1]
 
 
 def test_pipeline(tmp_path):
@@ -133,6 +148,10 @@ def test_pipeline(tmp_path):
     assert r.returncode == 0, r.stderr
     again = pd.read_csv(root / "data/processed/manifest.csv")
     assert list(again.group_id) == list(man.group_id) and again.phash.notna().all()
+    # a giant group (chained near-duplicates) stops the pipeline before the split
+    r = subprocess.run(f"{py} scripts/04_build_manifest.py --workers 2 --max-group 1", shell=True,
+                       cwd=root, capture_output=True, text=True)
+    assert r.returncode != 0 and "STOP" in r.stderr
     rem = pd.read_csv(root / "data/processed/duplicates_removed.csv")
     assert "ISIC_0000900" not in set(man.source_id)          # exact duplicate removed
     assert not {"ISIC_0000003", "ISIC_0000901"} & set(man.source_id)  # label conflict dropped
