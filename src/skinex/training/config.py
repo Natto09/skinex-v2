@@ -62,7 +62,12 @@ class TrainConfig:
 LIST_KEYS = {"tta", "train_classes"}
 
 
+TTA_VIEWS = {"none", "hflip", "vflip", "hvflip"}
+
+
 def _coerce(value: str, current, key: str = ""):
+    if key == "tta":   # "none" is a view name here (no flip), never "no list"
+        return [v for v in value.split(",") if v]
     if key in LIST_KEYS:
         return None if value.lower() in ("none", "null", "") else value.split(",")
     if isinstance(current, bool):
@@ -90,6 +95,8 @@ def load_config(path: Optional[str], overrides: Optional[List[str]] = None) -> T
         if key not in known:
             raise ValueError(f"unknown config key in --set: {key}")
         setattr(cfg, key, _coerce(value, getattr(cfg, key), key))
+    if not cfg.tta or set(cfg.tta) - TTA_VIEWS:
+        raise ValueError(f"tta must be a list of {sorted(TTA_VIEWS)}, got {cfg.tta}")
     bad = set(cfg.train_classes or []) - set(CLASSES)
     if bad:
         raise ValueError(f"train_classes not in taxonomy: {sorted(bad)}")

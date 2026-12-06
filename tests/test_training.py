@@ -44,6 +44,16 @@ def test_metrics_basic():
     assert m["by_skin_group"]["dark(V-VI)"]["malignant_sensitivity"] == 0.5
 
 
+def test_tta_override():
+    from skinex.training.config import load_config
+    # "none" is the no-flip view; it once became None and crashed the final predictions
+    assert load_config(None, ["tta=none"]).tta == ["none"]
+    assert load_config(None, ["tta=none,hflip"]).tta == ["none", "hflip"]
+    assert load_config(None, ["train_classes=none"]).train_classes is None
+    with pytest.raises(ValueError):
+        load_config(None, ["tta=sideways"])
+
+
 def test_class_weights():
     w = class_weights([0, 0, 0, 0, 1], power=1.0, n_classes=3)
     assert w[2] == 0 and w[1] > w[0] and abs(w[:2].mean() - 1) < 1e-6
@@ -172,6 +182,12 @@ def test_train_resume_warmstart_ensemble_promote(project):
     out = _run(root, "scripts/train.py", "--config", cfg, "--set", "name=smoke_ws",
                "--set", "init_from=old_champion.pt", "--set", "seed=7")
     assert "warm-started from old_champion.pt" in out
+
+    # the smoke-test settings run_experiments.sh uses, end to end (tta=none once crashed here)
+    _run(root, "scripts/train.py", "--config", cfg, "--fresh", "--set", "name=smoke_check",
+         "--set", "out_dir=outputs/smoke", "--set", "epochs=1", "--set", "max_train_images=16",
+         "--set", "tta=none", "--set", "log_every=20", "--set", "accum_scale=2")
+    assert (root / "outputs/smoke/smoke_check/preds_test.csv").exists()
 
     # ensemble selection over both runs, then the champion gate
     _run(root, "scripts/select_ensemble.py", "--name", "ens")
