@@ -18,6 +18,7 @@ class TrainConfig:
     img_size: int = 384
     batch_size: int = 24            # per GPU
     grad_accum: int = 1
+    accum_scale: int = 1            # x grad_accum: one GPU doing the work of N (same effective batch)
     epochs: int = 30
     lr: float = 1e-4
     weight_decay: float = 0.05

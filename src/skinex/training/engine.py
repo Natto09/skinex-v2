@@ -205,7 +205,8 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     loss_fn = make_loss(cfg, weights)
 
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
-    steps_per_epoch = math.ceil(len(train_dl) / cfg.grad_accum)
+    accum = cfg.grad_accum * cfg.accum_scale
+    steps_per_epoch = math.ceil(len(train_dl) / accum)
     total = steps_per_epoch * cfg.epochs
     warm = int(steps_per_epoch * cfg.warmup_epochs)
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -240,13 +241,13 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
                     f"loss {running / max(1, n_seen):.4f}  "
                     f"ETA {(len(train_dl) - step) / rate / 60:.0f} min")
             x, y, mal, a, am = (t.to(device, non_blocking=True) for t in batch)
-            sync = (step + 1) % cfg.grad_accum == 0 or step + 1 == len(train_dl)
+            sync = (step + 1) % accum == 0 or step + 1 == len(train_dl)
             # only all-reduce gradients on the micro-step that updates the weights
             ctx = ddp_model.no_sync() if world > 1 and not sync else contextlib.nullcontext()
             with ctx:
                 with _autocast(device):
                     out = {k: v.float() for k, v in ddp_model(x).items()}
-                    loss = loss_fn(out, y, mal, a, am) / cfg.grad_accum
+                    loss = loss_fn(out, y, mal, a, am) / accum
                 loss.backward()
             if sync:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -254,7 +255,7 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
                 opt.zero_grad(set_to_none=True)
                 sched.step()
                 ema.update(model)
-            running += loss.item() * cfg.grad_accum * len(y)
+            running += loss.item() * accum * len(y)
             n_seen += len(y)
 
         # validation on rank 0 with the EMA weights (the ones we keep)

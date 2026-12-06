@@ -7,11 +7,18 @@
 #
 # Safe to re-run: finished runs are skipped, interrupted runs resume from last.pt.
 #
+# GPU use (MODE=auto, the default):
+#   * 2+ models waiting and 2+ GPUs -> "parallel": every GPU trains its own model and takes
+#     the next one from the queue when it is done (no GPU-to-GPU waiting). Each run uses
+#     accum_scale=<number of GPUs>, so its effective batch equals the all-GPU run.
+#   * only 1 model waiting -> "ddp": all GPUs train that one model together.
+#   MODE=parallel or MODE=ddp forces one. Log lines of a run start with [run name].
+#
 # Safety nets (a run once hung for 15 h on CPU without a single epoch):
-#   * smoke test first (SMOKE=0 skips it): 2,000 images, 1 epoch on the real GPUs. If it
-#     fails, nothing long is started.
-#   * stall watchdog: every run touches outputs/runs/<name>/heartbeat while it works; a run
-#     silent for STALL_SEC (default 1800 = 30 min) is stopped and the next model starts.
+#   * smoke test first (SMOKE=0 skips it): 2,000 images, 1 epoch on every GPU in the mode
+#     that will be used. If it fails, nothing long is started.
+#   * stall watchdog: every run touches <run dir>/heartbeat while it works; a run silent
+#     for STALL_SEC (default 1800 = 30 min) is stopped and the next model starts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONUNBUFFERED=1
@@ -22,18 +29,43 @@ flock -n 9 || { echo "experiments are already running — not starting a second 
 [ -f data/splits/split_v1.csv ] || { echo "no data/splits/split_v1.csv — run scripts/run_data_pipeline.sh first"; exit 1; }
 NGPU=$(nvidia-smi -L 2>/dev/null | wc -l || true); [ "$NGPU" -ge 1 ] || NGPU=1
 STALL_SEC=${STALL_SEC:-1800}; POLL_SEC=${POLL_SEC:-60}
+CONFIGS=${CONFIGS:-"convnextv2_base_384 eva02_base_448 dinov2_vitb_392 effnetv2_m_384 swinv2_base_384"}
 
-# train_one <run dir> <train.py args...>: torchrun in its own process group + stall watchdog
+run_name() {  # a screening run (EPOCHS=n) gets its own name, so it never blocks a full run
+  if [ -n "${EPOCHS:-}" ]; then echo "${1}_e${EPOCHS}"; else echo "$1"; fi
+}
+PENDING=()
+for c in $CONFIGS; do
+  name=$(run_name "$c")
+  if [ -f "outputs/runs/$name/preds_val.csv" ]; then echo "== $name already finished — skipped"
+  else PENDING+=("$c"); fi
+done
+
+MODE=${MODE:-auto}
+if [ "$MODE" = auto ]; then
+  if [ "$NGPU" -ge 2 ] && [ "${#PENDING[@]}" -ge 2 ]; then MODE=parallel; else MODE=ddp; fi
+fi
+echo "== ${#PENDING[@]} model(s) to train, $NGPU GPU(s), mode: $MODE"
+
+# train_one <tag> <gpu: "all" or an index> <run dir> <train.py args...>
+# torchrun in its own process group, output prefixed with [tag], plus the stall watchdog
 train_one() {
-  local run=$1; shift
+  local tag=$1 gpu=$2 run=$3; shift 3
+  local pid age
   mkdir -p "$run"; touch "$run/heartbeat"
-  setsid torchrun --standalone --nproc_per_node="$NGPU" scripts/train.py "$@" &
-  local pid=$! age
+  if [ "$gpu" = all ]; then
+    setsid torchrun --standalone --nproc_per_node="$NGPU" scripts/train.py "$@" \
+      > >(sed -u "s/^/[$tag] /") 2>&1 &
+  else
+    CUDA_VISIBLE_DEVICES=$gpu setsid torchrun --standalone --nproc_per_node=1 scripts/train.py \
+      "$@" --set "accum_scale=$NGPU" > >(sed -u "s/^/[$tag] /") 2>&1 &
+  fi
+  pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     sleep "$POLL_SEC"
     age=$(( $(date +%s) - $(stat -c %Y "$run/heartbeat" 2>/dev/null || date +%s) ))
     if [ "$age" -gt "$STALL_SEC" ]; then
-      echo "!! $(basename "$run"): no progress for $((age / 60)) min — stopping it (stall watchdog)"
+      echo "!! $tag: no progress for $((age / 60)) min — stopping it (stall watchdog)"
       kill -TERM -- "-$pid" 2>/dev/null || true
       for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
       kill -KILL -- "-$pid" 2>/dev/null || true
@@ -43,25 +75,55 @@ train_one() {
   wait "$pid"
 }
 
-if [ "${SMOKE:-1}" = 1 ]; then
-  first=${CONFIGS:-convnextv2_base_384}; first=${first%% *}
-  echo "== smoke test: $first, 2,000 images, 1 epoch on $NGPU GPU(s)  $(date)"
-  train_one outputs/smoke/smoke_check --config "configs/train/$first.yaml" --fresh \
-      --set name=smoke_check --set out_dir=outputs/smoke --set epochs=1 \
-      --set max_train_images=2000 --set tta=none --set log_every=20 \
-    || { echo "!! smoke test FAILED — not starting the long runs (see the error above)"; exit 1; }
+train_model() {  # <config> <gpu>
+  local name extra=()
+  name=$(run_name "$1")
+  [ -z "${EPOCHS:-}" ] || extra=(--set "epochs=$EPOCHS")
+  echo "== training $name on GPU(s) $2  $(date)"
+  if train_one "$name" "$2" "outputs/runs/$name" --config "configs/train/$1.yaml" \
+       --set "name=$name" "${extra[@]}"; then
+    echo "== $name finished  $(date)"
+  else
+    echo "!! $name FAILED — continuing with the next model (see its [$name] lines above)"
+  fi
+}
+
+smoke() {  # <config> <gpu> <tag>
+  train_one "$3" "$2" "outputs/smoke/$3" --config "configs/train/$1.yaml" --fresh \
+    --set "name=$3" --set out_dir=outputs/smoke --set epochs=1 \
+    --set max_train_images=2000 --set tta=none --set log_every=20
+}
+
+if [ "${#PENDING[@]}" -gt 0 ] && [ "${SMOKE:-1}" = 1 ]; then
+  echo "== smoke test: ${PENDING[0]}, 2,000 images, 1 epoch ($MODE)  $(date)"
+  ok=1
+  if [ "$MODE" = parallel ]; then
+    pids=()
+    for ((g = 0; g < NGPU; g++)); do smoke "${PENDING[0]}" "$g" "smoke_gpu$g" & pids+=($!); done
+    for p in "${pids[@]}"; do wait "$p" || ok=0; done
+  else
+    smoke "${PENDING[0]}" all smoke_ddp || ok=0
+  fi
+  [ "$ok" = 1 ] || { echo "!! smoke test FAILED — not starting the long runs (see the error above)"; exit 1; }
   echo "== smoke test passed  $(date)"
 fi
-CONFIGS=${CONFIGS:-"convnextv2_base_384 eva02_base_448 dinov2_vitb_392 effnetv2_m_384 swinv2_base_384"}
-for c in $CONFIGS; do
-  # a screening run (EPOCHS=n) gets its own name, so it never blocks or resumes a full run
-  name=$c; EXTRA=()
-  if [ -n "${EPOCHS:-}" ]; then name="${c}_e${EPOCHS}"; EXTRA=(--set "epochs=$EPOCHS"); fi
-  if [ -f "outputs/runs/$name/preds_val.csv" ]; then echo "== $name already finished — skipped"; continue; fi
-  echo "== training $name on $NGPU GPU(s)  $(date)"
-  train_one "outputs/runs/$name" --config "configs/train/$c.yaml" --set "name=$name" "${EXTRA[@]}" \
-    || echo "!! $c FAILED — continuing with the next model (see error above)"
-done
+
+if [ "$MODE" = parallel ]; then
+  # one worker per GPU; a worker claims the next model with an atomic mkdir
+  claims=outputs/.claims; rm -rf "$claims"; mkdir -p "$claims"
+  worker() {
+    for c in "${PENDING[@]}"; do
+      mkdir "$claims/$c" 2>/dev/null || continue
+      train_model "$c" "$1"
+    done
+  }
+  pids=()
+  for ((g = 0; g < NGPU; g++)); do worker "$g" & pids+=($!); done
+  for p in "${pids[@]}"; do wait "$p" || true; done
+  rm -rf "$claims"
+else
+  for c in "${PENDING[@]}"; do train_model "$c" all; done
+fi
 
 echo "== choosing the best combination  $(date)"
 python scripts/select_ensemble.py

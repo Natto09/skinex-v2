@@ -224,8 +224,8 @@ def test_refuses_to_train_on_cpu(project):
     assert r.returncode != 0 and "no usable GPU" in r.stderr
 
 
-def test_stall_watchdog_stops_a_hung_run(tmp_path):
-    """A run that stops touching its heartbeat is killed and the next model starts."""
+def _runner(tmp_path, ngpu, **env_extra):
+    """run_experiments.sh with a fake torchrun (and fake nvidia-smi listing ngpu GPUs)."""
     root = tmp_path / "repo"
     (root / "scripts").mkdir(parents=True)
     shutil.copy(REPO / "scripts/run_experiments.sh", root / "scripts")
@@ -234,14 +234,39 @@ def test_stall_watchdog_stops_a_hung_run(tmp_path):
     (root / "data/splits/split_v1.csv").write_text("x\n")
     fake = tmp_path / "bin"
     fake.mkdir()
-    # fake torchrun: model "hang" goes silent forever, model "ok" finishes at once
+    # model "hang" goes silent forever; any other model "trains" at once
     (fake / "torchrun").write_text("#!/usr/bin/env bash\n"
-                                   'case "$*" in *hang*) sleep 600;; *) echo trained;; esac\n')
-    (fake / "torchrun").chmod(0o755)
-    env = {**os.environ, "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin", "SMOKE": "0",
-           "CONFIGS": "hang ok", "STALL_SEC": "2", "POLL_SEC": "1"}
+                                   'case "$*" in *hang*) sleep 600;; '
+                                   '*) echo "trained gpu=${CUDA_VISIBLE_DEVICES:-all} $*";; esac\n')
+    if ngpu:
+        (fake / "nvidia-smi").write_text("#!/usr/bin/env bash\n" + "".join(
+            f"echo 'GPU {g}: fake'\n" for g in range(ngpu)))
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{Path(sys.executable).parent}:/usr/bin:/bin",
+           "STALL_SEC": "2", "POLL_SEC": "1", **env_extra}
     r = subprocess.run(["bash", "scripts/run_experiments.sh"], cwd=root, env=env,
                        capture_output=True, text=True, timeout=120)
-    assert "hang: no progress" in r.stdout and "hang FAILED" in r.stdout, r.stdout + r.stderr
-    assert "trained" in r.stdout and "ensemble ran" in r.stdout
+    return r.stdout + r.stderr
 
+
+def test_stall_watchdog_stops_a_hung_run(tmp_path):
+    """A run that stops touching its heartbeat is killed and the next model starts."""
+    out = _runner(tmp_path, 0, SMOKE="0", CONFIGS="hang ok")
+    assert "mode: ddp" in out    # no nvidia-smi -> 1 "GPU"
+    assert "hang: no progress" in out and "hang FAILED" in out, out
+    assert "[ok] trained gpu=all" in out and "ensemble ran" in out
+
+
+def test_two_gpus_train_different_models_in_parallel(tmp_path):
+    out = _runner(tmp_path, 2, CONFIGS="a b c")
+    assert "3 model(s) to train, 2 GPU(s), mode: parallel" in out, out
+    # smoke test on each GPU separately, then every model once, on one GPU, same effective batch
+    assert "[smoke_gpu0] trained gpu=0" in out and "[smoke_gpu1] trained gpu=1" in out
+    for m in "abc":
+        assert out.count(f"== {m} finished") == 1, out
+        assert f"name={m} --set accum_scale=2" in out
+    assert {ln.split("gpu=")[1][0] for ln in out.splitlines() if "] trained gpu=" in ln} == {"0", "1"}
+    # a single remaining model uses both GPUs together
+    out = _runner(tmp_path / "one", 2, CONFIGS="a", SMOKE="0")
+    assert "mode: ddp" in out and "[a] trained gpu=all" in out and "accum_scale" not in out, out

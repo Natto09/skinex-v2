@@ -58,3 +58,6 @@
   one epoch): training refuses to run without a GPU (`require_gpu: true`); a progress
   line is logged every `log_every` steps; `run_experiments.sh` runs a 2,000-image smoke
   test first and stops any run whose heartbeat is silent for 30 min (`STALL_SEC`).
+* **GPU use** (decided 2026-12-06): `run_experiments.sh` MODE=auto — with 2+ models
+  waiting, each GPU trains its own model from a shared queue (`accum_scale` keeps the
+  effective batch the same); with one model left, all GPUs train it together (DDP).
