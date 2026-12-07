@@ -29,14 +29,8 @@ exec 9>outputs/.experiments.lock
 flock -n 9 || { echo "experiments are already running — not starting a second copy"; exit 1; }
 
 [ -f data/splits/split_v1.csv ] || { echo "no data/splits/split_v1.csv — run scripts/run_data_pipeline.sh first"; exit 1; }
-NGPU=$(nvidia-smi -L 2>/dev/null | wc -l || true); [ "$NGPU" -ge 1 ] || NGPU=1
-STALL_SEC=${STALL_SEC:-1800}; POLL_SEC=${POLL_SEC:-60}
-# always the project's venv: a bare `torchrun` once resolved to /usr/bin/torchrun (system
-# torch 2.7, no timm) and every run died at once. TORCHRUN overrides (tests use a fake).
-PY=${PY:-python}; [ -x venv/bin/python ] && PY=venv/bin/python
-read -r -a TORCHRUN <<< "${TORCHRUN:-$PY -m torch.distributed.run}"
-"$PY" -c "import torch; print('== torch', torch.__version__, '| CUDA', torch.version.cuda, '|',
-  f'{torch.cuda.device_count()} GPU(s) usable' if torch.cuda.is_available() else 'NO usable GPU')" || true
+# shared: NGPU, PY, TORCHRUN, train_one (venv launcher + stall watchdog)
+source scripts/_train_lib.sh
 CONFIGS=${CONFIGS:-"convnextv2_base_384 eva02_base_448 dinov2_vitb_392 effnetv2_m_384 swinv2_base_384"}
 
 run_name() {  # a screening run (EPOCHS / MAX_TRAIN) gets its own name, never blocks a full run
@@ -57,34 +51,6 @@ if [ "$MODE" = auto ]; then
   if [ "$NGPU" -ge 2 ] && [ "${#PENDING[@]}" -ge 2 ]; then MODE=parallel; else MODE=ddp; fi
 fi
 echo "== ${#PENDING[@]} model(s) to train, $NGPU GPU(s), mode: $MODE"
-
-# train_one <tag> <gpu: "all" or an index> <run dir> <train.py args...>
-# torchrun in its own process group, output prefixed with [tag], plus the stall watchdog
-train_one() {
-  local tag=$1 gpu=$2 run=$3; shift 3
-  local pid age
-  mkdir -p "$run"; touch "$run/heartbeat"
-  if [ "$gpu" = all ]; then
-    setsid "${TORCHRUN[@]}" --standalone --nproc_per_node="$NGPU" scripts/train.py "$@" \
-      > >(sed -u "s/^/[$tag] /") 2>&1 &
-  else
-    CUDA_VISIBLE_DEVICES=$gpu setsid "${TORCHRUN[@]}" --standalone --nproc_per_node=1 scripts/train.py \
-      "$@" --set "accum_scale=$NGPU" > >(sed -u "s/^/[$tag] /") 2>&1 &
-  fi
-  pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
-    sleep "$POLL_SEC"
-    age=$(( $(date +%s) - $(stat -c %Y "$run/heartbeat" 2>/dev/null || date +%s) ))
-    if [ "$age" -gt "$STALL_SEC" ]; then
-      echo "!! $tag: no progress for $((age / 60)) min — stopping it (stall watchdog)"
-      kill -TERM -- "-$pid" 2>/dev/null || true
-      for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-      kill -KILL -- "-$pid" 2>/dev/null || true
-      break
-    fi
-  done
-  wait "$pid"
-}
 
 train_model() {  # <config> <gpu>
   local name extra=()

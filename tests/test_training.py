@@ -255,6 +255,7 @@ def _runner(tmp_path, ngpu, **env_extra):
     root = tmp_path / "repo"
     (root / "scripts").mkdir(parents=True)
     shutil.copy(REPO / "scripts/run_experiments.sh", root / "scripts")
+    shutil.copy(REPO / "scripts/_train_lib.sh", root / "scripts")
     (root / "scripts/select_ensemble.py").write_text("print('ensemble ran')\n")
     (root / "data/splits").mkdir(parents=True)
     (root / "data/splits/split_v1.csv").write_text("x\n")
