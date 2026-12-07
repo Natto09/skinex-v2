@@ -69,3 +69,7 @@
   rare-class image is kept). Only the winner(s) get a full-data run (`MAX_TRAIN=0`).
   Speed-ups: channels_last, cudnn.benchmark, and gradient checkpointing switched off
   automatically on one GPU when a probe batch shows it fits in memory.
+* **Screening operating point** (decided 2026-12-07): the "refer to a doctor" threshold
+  is chosen on validation to catch 95% of cancers (`scripts/choose_threshold.py`) and
+  applied unchanged to test / external. Report sensitivity, specificity and referrals
+  per 1000 at that threshold, not only at 0.5.

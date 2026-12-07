@@ -297,3 +297,36 @@ def test_two_gpus_train_different_models_in_parallel(tmp_path):
     # a single remaining model uses both GPUs together
     out = _runner(tmp_path / "one", 2, CONFIGS="a", SMOKE="0")
     assert "mode: ddp" in out and "[a] trained gpu=all" in out and "accum_scale" not in out, out
+
+
+def test_choose_threshold_reaches_target_on_val(tmp_path):
+    """Threshold picked on validation catches >= 95% of cancers there; test is only scored."""
+    from skinex.data.taxonomy import MALIGNANT
+    rng = np.random.default_rng(0)
+    ens = tmp_path / "ens"
+    ens.mkdir()
+
+    def fake(n):
+        labels = rng.choice(CLASSES, n)
+        mal = np.isin(labels, list(MALIGNANT))
+        p = rng.random((n, len(CLASSES)))
+        p[mal, CLASSES.index("MEL")] += 2 * rng.random(mal.sum())   # cancers score higher, with overlap
+        p /= p.sum(1, keepdims=True)
+        df = pd.DataFrame({"path": [f"{i}.jpg" for i in range(n)], "label": labels,
+                           "y": [CLASSES.index(c) for c in labels], "skin_group": "light(I-II)"})
+        for i, c in enumerate(CLASSES):
+            df[f"p_{c}"] = p[:, i]
+        df["m_malignant"] = np.clip(mal * 0.5 + rng.random(n) * 0.6, 0, 1)
+        return df
+
+    fake(400).to_csv(ens / "preds_val.csv", index=False)
+    fake(400).to_csv(ens / "preds_test.csv", index=False)
+    out = subprocess.run([sys.executable, str(REPO / "scripts/choose_threshold.py"), str(ens),
+                          "--report", str(tmp_path / "op.md")],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    res = json.loads((ens / "operating_point.json").read_text())
+    assert res["parts"]["val"]["sensitivity"] >= 0.95
+    assert res["score"] in res["val_auc"] and "test" in res["parts"]
+    assert "light(I-II)" in res["parts"]["test"]["by_skin_group"]
+    assert "Trade-off on validation" in (tmp_path / "op.md").read_text()
