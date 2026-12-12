@@ -73,3 +73,10 @@
   is chosen on validation to catch 95% of cancers (`scripts/choose_threshold.py`) and
   applied unchanged to test / external. Report sensitivity, specificity and referrals
   per 1000 at that threshold, not only at 0.5.
+* **HPC daily upgrade kills long runs** (found 2026-12-12): Ubuntu's
+  `apt-daily-upgrade.timer` runs unattended-upgrades every day around 06:00-07:00 UTC
+  (13:00-14:00 Thai time). Both full runs died exactly then (Dec 8 06:05, Dec 12 06:18,
+  no error in the log). Until the server admin changes it: start long runs so they end
+  before the next timer (`systemctl list-timers | grep apt-daily-upgrade`), restart
+  with `SMOKE=0` (resumes from `last.pt`), and launch with
+  `setsid nohup ... < /dev/null &`.
