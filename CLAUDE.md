@@ -42,7 +42,8 @@
 * **Code runs on the school HPC:**
   * Python 3.9+ compatible
   * every long step is resumable
-  * long jobs run with `nohup ... &` and write logs to `outputs/logs/`
+  * long jobs start with `bash scripts/launch.sh <name> KEY=value ... -- <command>`
+    (a systemd user unit, outside code-server) and write logs to `outputs/logs/`
 * **10 classes:** defined only in `src/skinex/data/taxonomy.py`. Change them there,
   nowhere else.
 * **Weak labels** (decided 2026-12-05): ISIC images labelled only "Benign" or
@@ -79,7 +80,7 @@
   service restarts (unattended-upgrades restarted it on Dec 8 06:05 and Dec 12 06:18
   UTC) every training process is killed with no error in the log. Auto-upgrades are
   now off (server admin, 2026-12-12), but long jobs must still start OUTSIDE it, as a
-  systemd user unit (`Linger=yes` keeps it alive without a login):
-  `XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --unit=<name> --same-dir ...`
+  systemd user unit (`Linger=yes` keeps it alive without a login), via
+  `bash scripts/launch.sh <name> KEY=value ... -- <command>` (tested on the HPC).
   Check with `cat /proc/<pid>/cgroup` (must show `user@<uid>.service`, not code-server).
   A killed run resumes from `last.pt`; restart it with `SMOKE=0`.

@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -248,6 +249,54 @@ def test_refuses_to_train_on_cpu(project):
                         "--set", "name=cpu", "--set", "require_gpu=true"],
                        cwd=project, capture_output=True, text=True)
     assert r.returncode != 0 and "no usable GPU" in r.stderr
+
+
+def _launch(tmp_path, *args, systemd=True, running=False):
+    """scripts/launch.sh with fake systemctl / systemd-run (they record their arguments)."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(REPO / "scripts/launch.sh", root / "scripts")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "systemctl").write_text(
+        "#!/usr/bin/env bash\n"
+        f'[ "$2" = is-active ] && exit {0 if running else 3}\n'
+        f"exit {0 if systemd else 1}\n")
+    (fake / "systemd-run").write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {tmp_path}/args\n")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:/usr/bin:/bin"}
+    r = subprocess.run(["bash", "scripts/launch.sh", *args], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=60)
+    return r, root
+
+
+def test_launch_runs_job_as_systemd_user_unit(tmp_path):
+    r, root = _launch(tmp_path, "full", "EPOCHS=8", "SMOKE=0", "--", "bash", "run.sh")
+    assert r.returncode == 0, r.stderr
+    args = (tmp_path / "args").read_text().split("\n")
+    assert "--user" in args and "--unit=full" in args and "--same-dir" in args
+    assert "--setenv=EPOCHS=8" in args and "--setenv=SMOKE=0" in args
+    assert args[args.index("--") + 1:args.index("--") + 3] == ["bash", "run.sh"]
+    assert f"StandardOutput=append:{root}/outputs/logs/full.log" in args
+    r, _ = _launch(tmp_path / "again", "full", "--", "bash", "run.sh", running=True)
+    assert r.returncode == 1 and "already running" in r.stderr                  # never twice
+
+
+def test_launch_falls_back_without_systemd_and_rejects_bad_input(tmp_path):
+    r, root = _launch(tmp_path / "a", "job", "MSG=hi", "--", "bash", "-c", "echo got $MSG",
+                      systemd=False)
+    assert r.returncode == 0 and "setsid nohup" in r.stdout
+    log = root / "outputs/logs/job.log"
+    for _ in range(50):
+        if "got hi" in log.read_text():
+            break
+        time.sleep(0.1)
+    assert "got hi" in log.read_text()
+    for i, bad in enumerate(("../x", "full.timer", "-x")):                      # bad names
+        assert _launch(tmp_path / f"b{i}", bad, "--", "true")[0].returncode == 2
+    assert _launch(tmp_path / "c", "job", "not-a-var", "--", "true")[0].returncode == 2
+    assert _launch(tmp_path / "d", "job", "--")[0].returncode == 2               # no command
 
 
 def _runner(tmp_path, ngpu, **env_extra):
