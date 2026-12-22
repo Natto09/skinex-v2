@@ -1,0 +1,17 @@
+# Long run (decided 2026-12-22): continues eva02_base_448_e8 (full data, 8 epochs) for 20 more
+# epochs with class-balanced re-sampling every epoch, to lift the rare classes.
+# Half the original learning rate: it starts from trained weights.
+# EVA-02 Base (ViT), MIM + ImageNet-22k. Top ImageNet ViT at this size.
+name: eva02_base_448_long
+model: eva02_base_patch14_448.mim_in22k_ft_in22k_in1k
+img_size: 448
+batch_size: 12
+grad_accum: 3
+grad_checkpointing: true
+lr: 2.5e-5
+drop_path: 0.2
+epochs: 20
+patience: 6
+init_from: outputs/runs/eva02_base_448_e8/best.pt
+balanced_sampling: 0.5
+class_weight_power: 0.0   # the sampler already balances

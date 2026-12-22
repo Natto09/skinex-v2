@@ -1,0 +1,17 @@
+# Long run (decided 2026-12-22): continues effnetv2_m_384_e8 (full data, 8 epochs) for 20 more
+# epochs with class-balanced re-sampling every epoch, to lift the rare classes.
+# Half the original learning rate: it starts from trained weights.
+# EfficientNetV2-M, ImageNet-21k. Different family -> adds diversity to the ensemble.
+name: effnetv2_m_384_long
+model: tf_efficientnetv2_m.in21k_ft_in1k
+img_size: 384
+batch_size: 16
+grad_accum: 2
+grad_checkpointing: true
+lr: 1.0e-4
+drop_path: 0.2
+epochs: 20
+patience: 6
+init_from: outputs/runs/effnetv2_m_384_e8/best.pt
+balanced_sampling: 0.5
+class_weight_power: 0.0   # the sampler already balances

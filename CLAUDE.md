@@ -84,3 +84,10 @@
   `bash scripts/launch.sh <name> KEY=value ... -- <command>` (tested on the HPC).
   Check with `cat /proc/<pid>/cgroup` (must show `user@<uid>.service`, not code-server).
   A killed run resumes from `last.pt`; restart it with `SMOKE=0`.
+* **Per-class push** (decided 2026-12-22): only NV passed 90% sensitivity (test: MEL 71,
+  BCC 87, SCC 60, AK 66, OMAL 65, NV 93, BKL 64, DF 77, VASC 80, OBEN 84). Steps:
+  1. `scripts/calibrate_classes.py <ensemble>`: one bias per class, fitted on validation
+     only for balanced accuracy (the screening score is untouched).
+  2. Long runs `configs/train/*_long.yaml`: warm-start from the `_e8` runs, 20 epochs,
+     `balanced_sampling: 0.5` (each epoch re-drawn, class c ∝ n_c^0.5), half the lr.
+  Progress is judged on validation; the test set is opened once at the end.

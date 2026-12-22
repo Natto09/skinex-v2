@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Sampler
 from torchvision.transforms import v2 as T
 
 from skinex.data.taxonomy import ATTRIBUTES, CLASSES, WEAK_LABELS, is_malignant_label
@@ -116,6 +116,34 @@ def balanced_subsample(df: pd.DataFrame, n: int, seed: int) -> pd.DataFrame:
             hi = mid - 1
     parts = [g if len(g) <= lo else g.sample(lo, random_state=seed) for _, g in df.groupby("y")]
     return pd.concat(parts).sample(frac=1, random_state=seed).reset_index(drop=True)
+
+
+class BalancedSampler(Sampler):
+    """Draw each epoch's images with replacement so class c is picked with total weight
+    proportional to n_c ** (1 - power): power 0 = as the data is, 1 = every class equally,
+    0.5 = in between (rare classes seen much more often, NV much less, little overfitting
+    from repeating a few hundred rare images). Weak labels (y = -1) count as one class.
+    Works with DDP: every rank draws the same list (same seed + epoch) and takes its share."""
+
+    def __init__(self, y: Sequence[int], power: float, rank: int = 0, world: int = 1,
+                 seed: int = 0) -> None:
+        y = np.asarray(y)
+        _, inv, counts = np.unique(y, return_inverse=True, return_counts=True)
+        w = counts[inv].astype(np.float64) ** -power
+        self.p = w / w.sum()
+        self.rank, self.world, self.seed, self.epoch = rank, world, seed, 0
+        self.per_rank = -(-len(y) // world)          # ceil: same epoch length as before
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def __iter__(self):
+        rng = np.random.default_rng(self.seed + self.epoch)
+        idx = rng.choice(len(self.p), size=self.per_rank * self.world, replace=True, p=self.p)
+        return iter(idx[self.rank::self.world].tolist())
+
+    def __len__(self) -> int:
+        return self.per_rank
 
 
 def class_weights(labels: Sequence[int], power: float, n_classes: int = len(CLASSES),
