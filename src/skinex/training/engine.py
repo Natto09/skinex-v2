@@ -19,7 +19,7 @@ from timm.utils import ModelEmaV3
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, DistributedSampler
 
-from skinex.data.dataset import (SkinDataset, balanced_subsample, class_weights,
+from skinex.data.dataset import (BalancedSampler, SkinDataset, balanced_subsample, class_weights,
                                  eval_transform, load_split, select, train_transform)
 from skinex.data.taxonomy import CLASSES
 from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
@@ -223,7 +223,11 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
     ddp_model = DDP(model, device_ids=[local] if device.type == "cuda" else None) if world > 1 else model
 
     train_ds = SkinDataset(tr, root, train_transform(cfg.img_size, mean, std))
-    sampler = DistributedSampler(train_ds, shuffle=True, seed=cfg.seed) if world > 1 else None
+    if cfg.balanced_sampling > 0:
+        sampler = BalancedSampler(tr.y.values, cfg.balanced_sampling, rank, world, cfg.seed)
+        log(f"balanced sampling (power {cfg.balanced_sampling}): {len(sampler):,} draws per epoch")
+    else:
+        sampler = DistributedSampler(train_ds, shuffle=True, seed=cfg.seed) if world > 1 else None
     train_dl = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=sampler is None,
                           sampler=sampler, num_workers=cfg.num_workers, drop_last=True,
                           pin_memory=device.type == "cuda", persistent_workers=cfg.num_workers > 0)

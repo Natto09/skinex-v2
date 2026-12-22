@@ -26,6 +26,7 @@ class TrainConfig:
     drop_path: float = 0.2
     label_smoothing: float = 0.1
     class_weight_power: float = 0.5  # 0 = no weighting, 1 = full inverse frequency
+    balanced_sampling: float = 0.0   # >0: each epoch re-draws images, class c ∝ n_c^(1-power)
     ema_decay: float = 0.999
     grad_checkpointing: bool = False
     auto_checkpointing: bool = True  # 1 GPU: switch checkpointing off when memory allows (faster)

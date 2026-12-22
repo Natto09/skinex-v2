@@ -197,7 +197,8 @@ def test_train_resume_warmstart_ensemble_promote(project):
     # the smoke-test settings run_experiments.sh uses, end to end (tta=none once crashed here)
     _run(root, "scripts/train.py", "--config", cfg, "--fresh", "--set", "name=smoke_check",
          "--set", "out_dir=outputs/smoke", "--set", "epochs=1", "--set", "max_train_images=16",
-         "--set", "tta=none", "--set", "log_every=20", "--set", "accum_scale=2")
+         "--set", "tta=none", "--set", "log_every=20", "--set", "accum_scale=2",
+         "--set", "balanced_sampling=0.5")
     assert (root / "outputs/smoke/smoke_check/preds_test.csv").exists()
 
     # ensemble selection over both runs, then the champion gate
@@ -380,3 +381,55 @@ def test_choose_threshold_reaches_target_on_val(tmp_path):
     assert res["score"] in res["val_auc"] and "test" in res["parts"]
     assert "light(I-II)" in res["parts"]["test"]["by_skin_group"]
     assert "Trade-off on validation" in (tmp_path / "op.md").read_text()
+
+
+def test_balanced_sampler_evens_out_classes_and_splits_across_ranks():
+    from skinex.data.dataset import BalancedSampler
+    y = np.array([5] * 900 + [0] * 90 + [7] * 10)            # NV-heavy, like the real data
+    s = BalancedSampler(y, power=1.0, seed=0)
+    assert len(s) == len(y)
+    drawn = y[list(s)]
+    share = {c: (drawn == c).mean() for c in (5, 0, 7)}
+    assert all(0.25 < v < 0.42 for v in share.values()), share  # ~1/3 each
+    half = y[list(BalancedSampler(y, power=0.5, seed=0))]
+    assert (half == 7).mean() > 0.05 and (half == 5).mean() > 0.5    # in between
+    s.set_epoch(1)
+    assert list(s) != list(BalancedSampler(y, power=1.0, seed=0))   # new draw each epoch
+    r0, r1 = (list(BalancedSampler(y, 1.0, rank=r, world=2, seed=0)) for r in (0, 1))
+    assert len(r0) == len(r1) == 500
+
+
+def test_calibrate_classes_learns_on_val_and_lifts_rare_classes(tmp_path):
+    rng = np.random.default_rng(0)
+    ens = tmp_path / "ens"
+    ens.mkdir()
+
+    def fake(n):
+        y = rng.choice(len(CLASSES), n, p=[0.05] * 5 + [0.55] + [0.05] * 4)
+        logits = rng.normal(size=(n, len(CLASSES)))
+        logits[np.arange(n), y] += 1.5                       # informative ...
+        logits[:, CLASSES.index("NV")] += 1.2                # ... but biased towards NV
+        p = np.exp(logits) / np.exp(logits).sum(1, keepdims=True)
+        df = pd.DataFrame({"path": [f"{i}.jpg" for i in range(n)], "y": y,
+                           "label": [CLASSES[i] for i in y], "skin_group": "unknown"})
+        for i, c in enumerate(CLASSES):
+            df[f"p_{c}"] = p[:, i]
+        return df
+
+    fake(4000).to_csv(ens / "preds_val.csv", index=False)
+    fake(4000).to_csv(ens / "preds_test.csv", index=False)
+    r = subprocess.run([sys.executable, str(REPO / "scripts/calibrate_classes.py"), str(ens),
+                        "--report", str(tmp_path / "cb.md")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    res = json.loads((ens / "class_bias.json").read_text())
+    assert res["bias"][CLASSES.index("NV")] < 0                   # NV pushed down
+    t = res["parts"]["test"]
+    assert t["balanced_accuracy_after"] > t["balanced_accuracy_before"] + 0.05
+
+
+def test_long_run_configs_load():
+    from skinex.training.config import load_config
+    for n in ("swinv2_base_384", "effnetv2_m_384", "eva02_base_448"):
+        cfg = load_config(str(REPO / f"configs/train/{n}_long.yaml"))
+        assert cfg.name == f"{n}_long" and cfg.balanced_sampling == 0.5
+        assert cfg.init_from == f"outputs/runs/{n}_e8/best.pt" and cfg.epochs == 20
