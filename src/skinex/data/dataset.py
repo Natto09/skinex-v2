@@ -100,22 +100,30 @@ class SkinDataset(Dataset):
         return self.transform(img), self.y[i], self.mal[i], self.attr[i], self.attr_mask[i]
 
 
-def balanced_subsample(df: pd.DataFrame, n: int, seed: int) -> pd.DataFrame:
+def balanced_subsample(df: pd.DataFrame, n: int, seed: int,
+                       keep_skin: Sequence[str] = ()) -> pd.DataFrame:
     """About n rows, keeping every image of the rare classes: each class (weak labels,
     y = -1, count as one) is capped at the same number, chosen so the total is <= n.
-    A plain random sample would cut DF / VASC / OMAL as hard as NV."""
+    A plain random sample would cut DF / VASC / OMAL as hard as NV.
+    Rows whose skin_group is in keep_skin are always kept and use up part of n first:
+    without this the 30k screening runs lost most dark-skin images (decided 2026-12-29)."""
     if len(df) <= n:
         return df.reset_index(drop=True)
-    sizes = df.y.value_counts()
-    lo, hi = 0, int(sizes.max())
-    while lo < hi:                       # largest cap with sum(min(size, cap)) <= n
+    kept = df.skin_group.isin(list(keep_skin)) if keep_skin and "skin_group" in df else \
+        pd.Series(False, index=df.index)
+    rest = df[~kept]
+    budget = max(n - int(kept.sum()), 0)
+    sizes = rest.y.value_counts()
+    lo, hi = 0, int(sizes.max()) if len(sizes) else 0
+    while lo < hi:                       # largest cap with sum(min(size, cap)) <= budget
         mid = (lo + hi + 1) // 2
-        if int(np.minimum(sizes, mid).sum()) <= n:
+        if int(np.minimum(sizes, mid).sum()) <= budget:
             lo = mid
         else:
             hi = mid - 1
-    parts = [g if len(g) <= lo else g.sample(lo, random_state=seed) for _, g in df.groupby("y")]
-    return pd.concat(parts).sample(frac=1, random_state=seed).reset_index(drop=True)
+    parts = [g if len(g) <= lo else g.sample(lo, random_state=seed)
+             for _, g in rest.groupby("y")]
+    return pd.concat([df[kept], *parts]).sample(frac=1, random_state=seed).reset_index(drop=True)
 
 
 class BalancedSampler(Sampler):

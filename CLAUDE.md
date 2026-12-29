@@ -99,3 +99,8 @@
   Note: the class-balanced 30k subsample runs score higher (swinv2 0.7741) but their
   dark-skin balanced accuracy is ~63% vs ~83% for full-data runs (small n): any model
   built that way must keep every dark-skin image.
+* **Balanced subsample keeps dark skin** (decided 2026-12-29): `max_train_images` runs
+  always keep every `subsample_keep_skin` image (default `["dark(V-VI)"]`) and cap the
+  classes over the rest. Next round: swinv2 / eva02 / convnextv2 / effnetv2,
+  `EPOCHS=12 MAX_TRAIN=30000` (from ImageNet weights, no warm start), judged on val
+  score AND dark-skin balanced accuracy against `ens_full`.

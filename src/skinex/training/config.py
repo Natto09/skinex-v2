@@ -1,7 +1,7 @@
 """Training configuration: a YAML file + optional `--set key=value` overrides."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import List, Optional
 
@@ -38,6 +38,7 @@ class TrainConfig:
     seed: int = 42
     init_from: Optional[str] = None  # warm-start: checkpoint of the current champion
     max_train_images: int = 0        # >0: class-balanced subsample (screening runs / tests)
+    subsample_keep_skin: List[str] = field(default_factory=lambda: ["dark(V-VI)"])  # never cut
     out_dir: str = "outputs/runs"
     tta: List[str] = None            # test-time augmentation views
     # extra heads (multi-task). 0 switches a head's loss off.
@@ -62,7 +63,7 @@ class TrainConfig:
         return asdict(self)
 
 
-LIST_KEYS = {"tta", "train_classes"}
+LIST_KEYS = {"tta", "train_classes", "subsample_keep_skin"}
 
 
 TTA_VIEWS = {"none", "hflip", "vflip", "hvflip"}

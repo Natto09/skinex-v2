@@ -63,6 +63,10 @@ def test_balanced_subsample_keeps_rare_classes():
     assert len(sub) <= 400 and n[7] == 30 and n[0] == 70      # rare classes kept whole
     assert n[5] == n[-1] == (400 - 100) // 2                   # common ones share the rest
     assert len(balanced_subsample(df, 5000, 0)) == len(df)
+    # every dark-skin image survives, even of the common class
+    df["skin_group"] = ["dark(V-VI)"] * 40 + ["light(I-II)"] * (len(df) - 40)
+    sub = balanced_subsample(df, 400, seed=0, keep_skin=["dark(V-VI)"])
+    assert (sub.skin_group == "dark(V-VI)").sum() == 40 and len(sub) <= 400
 
 
 def test_class_weights():

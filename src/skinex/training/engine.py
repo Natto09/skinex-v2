@@ -196,7 +196,8 @@ def train(cfg: TrainConfig, root: Path, fresh: bool = False) -> Dict:
         va = va[va.label.isin(cfg.train_classes)].reset_index(drop=True)
         log(f"pair expert for {cfg.train_classes}")
     if cfg.max_train_images and len(tr) > cfg.max_train_images:
-        tr = balanced_subsample(tr, cfg.max_train_images, cfg.seed)
+        tr = balanced_subsample(tr, cfg.max_train_images, cfg.seed, cfg.subsample_keep_skin)
+        log(f"balanced subsample: {tr.skin_group.value_counts().to_dict()}")
     log(f"train {len(tr):,} (weak-label {int((tr.y < 0).sum()):,}) | val {len(va):,} | "
         f"world {world} | device {device}"
         + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""))
