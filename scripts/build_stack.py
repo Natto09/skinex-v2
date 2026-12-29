@@ -25,7 +25,7 @@ import pandas as pd  # noqa: E402
 from skinex.experts.stack import (apply_stack, components, halves, layer_names, search,  # noqa: E402
                                   to_json)
 from skinex.training.metrics import compute_metrics, summary_table  # noqa: E402
-from skinex.data.taxonomy import CLASSES  # noqa: E402
+from skinex.data.taxonomy import CLASSES, EVAL_PARTS  # noqa: E402
 
 
 def load(base: Path, part: str):
@@ -72,7 +72,7 @@ def main() -> None:
     if skipped:
         lines.append(f"\nTried but not kept (no reliable gain): {', '.join(skipped)}")
 
-    for part in ["val", "test", "external_test"]:
+    for part in EVAL_PARTS:
         if not (base / f"preds_{part}.csv").exists():
             continue
         df, ex = load(base, part)

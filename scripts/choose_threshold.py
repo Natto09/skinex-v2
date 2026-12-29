@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from sklearn.metrics import roc_auc_score  # noqa: E402
 
-from skinex.data.taxonomy import CLASSES, MALIGNANT  # noqa: E402
+from skinex.data.taxonomy import CLASSES, EVAL_PARTS, MALIGNANT  # noqa: E402
 
 MAL_COLS = [f"p_{c}" for c in CLASSES if c in MALIGNANT]
 TARGETS_TABLE = (0.90, 0.95, 0.97, 0.99)
@@ -100,7 +100,7 @@ def main() -> None:
 
     result = {"score": kind, "threshold": thr, "target_sensitivity": a.target,
               "val_auc": aucs, "parts": {"val": rates(sv, mal_v, thr)}}
-    for part in ("test", "external_test"):
+    for part in EVAL_PARTS[1:]:
         f = ens / f"preds_{part}.csv"
         if not f.exists():
             continue

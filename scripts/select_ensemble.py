@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from skinex.data.taxonomy import EVAL_PARTS  # noqa: E402
 from skinex.training.ensemble import aligned, combine_frames, greedy_select, load_run_preds  # noqa: E402
 from skinex.training.metrics import (compute_metrics, frame_to_probs, selection_score,  # noqa: E402
                                      summary_table)
@@ -59,7 +60,7 @@ def main() -> None:
     out = ROOT / "outputs/ensembles" / a.name
     out.mkdir(parents=True, exist_ok=True)
     (out / "weights.json").write_text(json.dumps(weights, indent=1))
-    for part in ["val", "test", "external_test"]:
+    for part in EVAL_PARTS:
         if not all((runs_dir / n / f"preds_{part}.csv").exists() for n in weights):
             continue
         fr = {n: load_run_preds(runs_dir / n, part) for n in weights}

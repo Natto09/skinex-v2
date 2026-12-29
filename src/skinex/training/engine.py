@@ -19,14 +19,13 @@ from timm.utils import ModelEmaV3
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, DistributedSampler
 
-from skinex.data.dataset import (BalancedSampler, SkinDataset, balanced_subsample, class_weights,
+from skinex.data.dataset import (EVAL_PARTS, BalancedSampler, SkinDataset, balanced_subsample, class_weights,
                                  eval_transform, load_split, select, train_transform)
 from skinex.data.taxonomy import CLASSES
 from skinex.models.factory import create_model, data_stats, load_checkpoint_weights
 from skinex.training.config import TrainConfig
 from skinex.training.metrics import compute_metrics, preds_to_frame, selection_score, summary_table
 
-PARTS_TO_PREDICT = ["val", "test", "external_test"]
 
 
 # ----------------------------------------------------------------------------- setup
@@ -114,7 +113,7 @@ def save_predictions(cfg: TrainConfig, model, df_all, root: Path, run: Path, dev
     """Write preds_<part>.csv + metrics_<part>.json for val / test / external_test."""
     results = {}
     tf = eval_transform(cfg.img_size, mean, std)
-    for part in PARTS_TO_PREDICT:
+    for part in EVAL_PARTS:
         df = select(df_all, part, cfg.val_fold)
         if df.empty:
             continue

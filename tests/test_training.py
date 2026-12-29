@@ -437,3 +437,32 @@ def test_long_run_configs_load():
         cfg = load_config(str(REPO / f"configs/train/{n}_long.yaml"))
         assert cfg.name == f"{n}_long" and cfg.balanced_sampling == 0.5
         assert cfg.init_from == f"outputs/runs/{n}_e8/best.pt" and cfg.epochs == 20
+
+
+def test_extend_split_keeps_base_frozen_and_blocks_copies():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ext", REPO / "scripts/07_extend_split.py")
+    ext = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ext)
+    base = pd.DataFrame({"path": [f"b{i}.jpg" for i in range(6)], "label": ["NV"] * 6,
+                         "group_id": range(6), "split": ["train"] * 4 + ["test"] * 2,
+                         "fold": [0, 1, 2, 3, -1, -1]})
+    bh = [(f"m{i}", (i + 1) << 40) for i in range(6)]
+    n = 40
+    labels = ["SCC", "AK", "BCC", "MEL"] * 10
+    new = pd.DataFrame({"path": [f"n{i}.png" for i in range(n)], "label": labels,
+                        "lesion_id": [f"l{i}" for i in range(n)],
+                        "patient_id": [f"p{i // 2}" for i in range(n)]})   # 2 images / patient
+    rng = np.random.default_rng(0)                  # unrelated images: random 64-bit hashes
+    nh = [(f"x{i}", int(rng.integers(0, 2**63))) for i in range(n)]
+    nh[0] = ("m4", 123)                          # exact copy of a base test image
+    nh[1] = ("y1", (5 << 40) | 1)                # 1 bit from base image 4
+    out = ext.extend(base, new, bh, nh, "test_phone", 0.2, 4, 0)
+    pd.testing.assert_frame_equal(out.iloc[:6].reset_index(drop=True)[base.columns],
+                                  base, check_dtype=False)
+    added = out.iloc[6:]
+    assert len(added) == n - 2 and not added.path.isin(["n0.png", "n1.png"]).any()
+    assert set(added.split) == {"train", "test_phone"} and (added.fold == -1).all()
+    pid = dict(zip(new.path, new.patient_id))
+    per_patient = added.assign(p=added.path.map(pid)).groupby("p").split.nunique()
+    assert (per_patient == 1).all()              # a patient never sits in both parts

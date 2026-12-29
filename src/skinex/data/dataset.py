@@ -11,7 +11,7 @@ from PIL import Image
 from torch.utils.data import Dataset, Sampler
 from torchvision.transforms import v2 as T
 
-from skinex.data.taxonomy import ATTRIBUTES, CLASSES, WEAK_LABELS, is_malignant_label
+from skinex.data.taxonomy import ATTRIBUTES, CLASSES, EVAL_PARTS, WEAK_LABELS, is_malignant_label
 
 CLASS_TO_IDX = {c: i for i, c in enumerate(CLASSES)}
 ATTR_FILE = "data/raw/isic2018_task2/attributes.csv"   # written by scripts/07_isic2018_attributes.py
@@ -67,7 +67,7 @@ def load_split(split_csv: str, root: Path, weak_labels: bool = True) -> pd.DataF
 
 
 def select(df: pd.DataFrame, part: str, val_fold: int) -> pd.DataFrame:
-    """part: train | val | test | external_test. Weak-label images are only used for
+    """part: train or one of EVAL_PARTS. Weak-label images are only used for
     training; every evaluation part holds 10-class labelled images only."""
     if part == "train":
         return df[(df.split == "train") & (df.fold != val_fold)].reset_index(drop=True)

@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from skinex.data.taxonomy import CLASSES  # noqa: E402
+from skinex.data.taxonomy import CLASSES, EVAL_PARTS  # noqa: E402
 from skinex.training.metrics import frame_to_probs  # noqa: E402
 
 STEPS = np.round(np.arange(-3.0, 3.01, 0.1), 2)
@@ -89,7 +89,7 @@ def main() -> None:
              "affected.\n",
              "bias: " + ", ".join(f"{c} {b:+.2f}" for c, b in zip(CLASSES, bias)), ""]
     result = {"classes": CLASSES, "bias": bias.tolist(), "parts": {}}
-    for part in ("val", "test", "external_test"):
+    for part in EVAL_PARTS:
         d = load(ens, part)
         if d is None:
             continue

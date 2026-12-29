@@ -104,3 +104,11 @@
   classes over the rest. Next round: swinv2 / eva02 / convnextv2 / effnetv2,
   `EPOCHS=12 MAX_TRAIN=30000` (from ImageNet weights, no warm start), judged on val
   score AND dark-skin balanced accuracy against `ens_full`.
+* **New data extends the split, never regenerates it** (decided 2026-12-29):
+  `scripts/07_extend_split.py --add <index.csv> --name split_v2 --test-part test_phone`
+  copies every split_v1 row unchanged, drops new images that copy (md5 / pHash <= 4
+  bits) any base image, groups by lesion / patient, and sends 20% of the new groups to a
+  new frozen part `test_phone` (smartphone photos, PAD-UFES-20); the rest train with
+  fold -1 (never validation, so val scores stay comparable). Every evaluation script
+  scores the parts in `taxonomy.EVAL_PARTS`. Runs on split_v2 set `split:
+  data/splits/split_v2.csv`.

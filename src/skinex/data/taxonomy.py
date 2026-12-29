@@ -189,3 +189,8 @@ ATTRIBUTE_NAMES = {
     "milia_like_cyst": ("Milia-like cysts", "จุดขาวคล้ายสิวหิน (milia-like cysts)"),
     "globules": ("Dots / globules", "จุดและก้อนกลมเม็ดสี (globules)"),
 }
+
+
+# parts that are only predicted and scored, never trained on. test_phone: smartphone
+# photos added by scripts/07_extend_split.py (frozen like test).
+EVAL_PARTS = ("val", "test", "test_phone", "external_test")
