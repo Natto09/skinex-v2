@@ -91,3 +91,11 @@
   2. Long runs `configs/train/*_long.yaml`: warm-start from the `_e8` runs, 20 epochs,
      `balanced_sampling: 0.5` (each epoch re-drawn, class c ∝ n_c^0.5), half the lr.
   Progress is judged on validation; the test set is opened once at the end.
+  **Result (2026-12-24): the long runs did not help.** Best val score: effnetv2 0.7564
+  (e8 0.7569), swinv2 0.7631 (e8 0.7587), eva02 0.7511 (e8 0.7529); all stopped early
+  as training loss kept falling while validation fell (overfitting repeated rare images).
+  The class-bias calibration gave +1.0 point on test and pushed NV under 90%, so it is
+  not used. More epochs on the same data is not the way forward.
+  Note: the class-balanced 30k subsample runs score higher (swinv2 0.7741) but their
+  dark-skin balanced accuracy is ~63% vs ~83% for full-data runs (small n): any model
+  built that way must keep every dark-skin image.
