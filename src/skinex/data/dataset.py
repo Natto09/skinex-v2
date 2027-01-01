@@ -105,14 +105,18 @@ def balanced_subsample(df: pd.DataFrame, n: int, seed: int,
     """About n rows, keeping every image of the rare classes: each class (weak labels,
     y = -1, count as one) is capped at the same number, chosen so the total is <= n.
     A plain random sample would cut DF / VASC / OMAL as hard as NV.
-    Rows whose skin_group is in keep_skin are always kept and use up part of n first:
-    without this the 30k screening runs lost most dark-skin images (decided 2026-12-29)."""
+    Rows whose skin_group is in keep_skin are always kept and use up part of n first
+    (so their class can end up above the cap)."""
     if len(df) <= n:
         return df.reset_index(drop=True)
     kept = df.skin_group.isin(list(keep_skin)) if keep_skin and "skin_group" in df else \
         pd.Series(False, index=df.index)
+    if kept.sum() >= n:
+        raise ValueError(f"max_train_images={n} leaves no room: {int(kept.sum())} images are "
+                         f"always kept (skin {list(keep_skin)}); raise it or set "
+                         "subsample_keep_skin=none")
     rest = df[~kept]
-    budget = max(n - int(kept.sum()), 0)
+    budget = n - int(kept.sum())
     sizes = rest.y.value_counts()
     lo, hi = 0, int(sizes.max()) if len(sizes) else 0
     while lo < hi:                       # largest cap with sum(min(size, cap)) <= budget

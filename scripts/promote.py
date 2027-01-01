@@ -19,10 +19,17 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import pandas as pd  # noqa: E402
 
+from skinex.training.metrics import compute_metrics, frame_to_probs  # noqa: E402
 from skinex.training.registry import compare  # noqa: E402
 
 REG = ROOT / "outputs/registry/champion.json"
 HISTORY = ROOT / "docs/results/model_history.md"
+
+
+def test_metrics(cand: Path) -> dict:
+    """Recomputed from the predictions: a stored metrics file may follow an older rule."""
+    df = pd.read_csv(cand / "preds_test.csv")
+    return compute_metrics(df.y.values, frame_to_probs(df), df.skin_group.values)
 
 
 def test_fingerprint(cand: Path) -> str:
@@ -35,13 +42,18 @@ def main() -> None:
     ap.add_argument("candidate", help="outputs/runs/<name> or outputs/ensembles/<name>")
     a = ap.parse_args()
     cand = (ROOT / a.candidate).resolve()
-    new = json.loads((cand / "metrics_test.json").read_text())
+    new = test_metrics(cand)
     fp = test_fingerprint(cand)
     champ = json.loads(REG.read_text()) if REG.exists() else None
     if champ and champ["test_fingerprint"] != fp:
         sys.exit("candidate was tested on a different test set than the champion — not comparable")
 
-    ok, reasons = compare(new, champ["metrics_test"] if champ else None)
+    old = champ["metrics_test"] if champ else None
+    if champ and (ROOT / champ["candidate"] / "preds_test.csv").exists():
+        old = test_metrics(ROOT / champ["candidate"])
+    elif champ:
+        print("!! champion predictions are gone - using its stored metrics")
+    ok, reasons = compare(new, old)
     print(("ACCEPTED" if ok else "REJECTED") + ":\n  " + "\n  ".join(reasons))
     HISTORY.parent.mkdir(parents=True, exist_ok=True)
     if not HISTORY.exists():

@@ -25,10 +25,20 @@ def compare(new: Dict, old: Optional[Dict]) -> Tuple[bool, List[str]]:
         reasons.append(f"malignant sensitivity {100 * os_:.1f}% -> {100 * ns:.1f}%")
     for g, ov in (old.get("by_skin_group") or {}).items():
         nv = (new.get("by_skin_group") or {}).get(g)
-        if nv is None or ov["n"] < MIN_GROUP_N or ov["balanced_accuracy"] is None:
+        if (nv is None or ov["n"] < MIN_GROUP_N or ov["balanced_accuracy"] is None
+                or nv["balanced_accuracy"] is None):
             continue
-        drop = ov["balanced_accuracy"] - (nv["balanced_accuracy"] or 0)
+        drop = ov["balanced_accuracy"] - nv["balanced_accuracy"]
         if drop > MAX_GROUP_DROP:
             ok = False
             reasons.append(f"skin type {g} got worse by {100 * drop:.1f} points")
+    for g, ov in (old.get("by_skin_group") or {}).items():   # cancers, whatever their class
+        nv = (new.get("by_skin_group") or {}).get(g) or {}
+        os_, ns = ov.get("malignant_sensitivity"), nv.get("malignant_sensitivity")
+        if ov.get("n_malignant", 0) < MIN_GROUP_N or os_ is None or ns is None:
+            continue
+        if os_ - ns > MAX_GROUP_DROP:
+            ok = False
+            reasons.append(f"skin type {g} misses more cancers: sensitivity "
+                           f"{100 * os_:.1f}% -> {100 * ns:.1f}%")
     return ok, reasons

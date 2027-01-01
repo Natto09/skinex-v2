@@ -40,9 +40,9 @@ def main() -> None:
 
     lines = [f"# Experiments — {date.today()}\n",
              "Model choice and ensemble use **validation** data only; test numbers are "
-             "measured once, afterwards.\n",
+             "never used to choose (but they have been looked at before).\n",
              "## Single models (validation)\n",
-             "| run | score | balanced acc | malignant sens | dark-skin bal. acc |",
+             "| run | score | balanced acc | malignant sens | dark-skin bal. acc (classes with n >= 5) |",
              "|---|---:|---:|---:|---:|"]
     for n in names:
         m = compute_metrics(y, probs[n], groups)
@@ -61,7 +61,11 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "weights.json").write_text(json.dumps(weights, indent=1))
     for part in EVAL_PARTS:
-        if not all((runs_dir / n / f"preds_{part}.csv").exists() for n in weights):
+        lack = [n for n in weights if not (runs_dir / n / f"preds_{part}.csv").exists()]
+        if lack:
+            if len(lack) < len(weights):
+                print(f"!! no {part} result: {', '.join(lack)} has no preds_{part}.csv "
+                      "(trained on an older split?)")
             continue
         fr = {n: load_run_preds(runs_dir / n, part) for n in weights}
         mixed = combine_frames(fr, weights)
@@ -69,7 +73,7 @@ def main() -> None:
         m = compute_metrics(mixed.y.values, frame_to_probs(mixed), mixed.skin_group.values)
         (out / f"metrics_{part}.json").write_text(json.dumps(m, indent=1))
         if part != "val":
-            lines += [f"## Ensemble on {part} (measured once)\n", summary_table(m), ""]
+            lines += [f"## Ensemble on {part} (not used to choose)\n", summary_table(m), ""]
 
     dest = ROOT / "docs/results/experiments.md"
     dest.parent.mkdir(parents=True, exist_ok=True)

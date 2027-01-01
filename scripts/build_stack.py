@@ -90,7 +90,7 @@ def main() -> None:
         (out / f"metrics_{part}.json").write_text(json.dumps(m, indent=1))
         if part != "val":
             before = compute_metrics(df.y.values, components(df, {})["base"], df.skin_group.values)
-            lines += [f"\n## {part} (measured once)\n",
+            lines += [f"\n## {part} (not used to choose)\n",
                       f"balanced accuracy: base {100 * before['balanced_accuracy']:.1f}% -> "
                       f"stack **{100 * m['balanced_accuracy']:.1f}%**\n", summary_table(m)]
     dest = ROOT / "docs/results/stack.md"

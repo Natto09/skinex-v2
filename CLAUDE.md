@@ -96,9 +96,6 @@
   as training loss kept falling while validation fell (overfitting repeated rare images).
   The class-bias calibration gave +1.0 point on test and pushed NV under 90%, so it is
   not used. More epochs on the same data is not the way forward.
-  Note: the class-balanced 30k subsample runs score higher (swinv2 0.7741) but their
-  dark-skin balanced accuracy is ~63% vs ~83% for full-data runs (small n): any model
-  built that way must keep every dark-skin image.
 * **Balanced subsample keeps dark skin** (decided 2026-12-29): `max_train_images` runs
   always keep every `subsample_keep_skin` image (default `["dark(V-VI)"]`) and cap the
   classes over the rest. Next round: swinv2 / eva02 / convnextv2 / effnetv2,
@@ -112,11 +109,19 @@
   fold -1 (never validation, so val scores stay comparable). Every evaluation script
   scores the parts in `taxonomy.EVAL_PARTS`. Runs on split_v2 set `split:
   data/splits/split_v2.csv`.
+  **Open (2027-01-01):** 2,272 of 2,298 PAD-UFES-20 images matched a base image, so the
+  first split_v2 (26 new images) must not be used. Either the images are already in ISIC
+  or the 4-bit rule is too loose for these photos; step 7 now prints the evidence and
+  writes nothing when more than 20% would be dropped. Decide from that table.
 * **Round 3 result** (2026-12-30, `*_e12_n30k`): val score up slightly for all four models
-  (swinv2 0.7753, eva02 0.7714, convnextv2 0.7681, effnetv2 0.7589; best ensemble 0.7873,
-  was 0.7845), but dark-skin balanced accuracy stayed at 61-68% (full data 80-85%).
-  Keeping every dark-skin image did NOT fix the gap, so its cause is still unknown: check
-  the per-class dark-skin counts before building on it. `ens_full` stays the main model.
+  (swinv2 0.7753, eva02 0.7714, convnextv2 0.7681, effnetv2 0.7589; best ensemble
+  `ensemble_20261230` 0.7873, was 0.7845; `ens_full` 0.7689).
+* **The dark-skin "gap" was one image** (found 2027-01-01): the 63-68% vs 80-85%
+  dark-skin balanced accuracy of 30k vs full-data runs came from the single dark-skin NV
+  in validation; on all other dark-skin classes swinv2 / eva02 are within 1 image of each
+  other. Skin-group balanced accuracy now leaves out classes with n < `MIN_CLASS_N` (5),
+  also in the champion gate. Dark-skin validation has only 23 cancers, so small
+  differences there prove nothing either way.
 * **Test set use** (noted 2027-01-01): test has been scored several times (screening,
   ens_full, ens_all, class bias), so it is no longer a one-time measurement; say so when
   reporting. Never compare our numbers with other devices' as if on the same patients.

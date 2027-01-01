@@ -45,6 +45,17 @@ def test_metrics_basic():
     assert m["by_skin_group"]["dark(V-VI)"]["malignant_sensitivity"] == 0.5
 
 
+def test_skin_group_score_ignores_classes_with_a_few_images():
+    """One dark-skin nevus must not decide a group's balanced accuracy."""
+    y = np.array([CLASSES.index("OBEN")] * 20 + [CLASSES.index("SCC")] * 10 + [CLASSES.index("NV")])
+    good = np.eye(len(CLASSES))[y]
+    bad = good.copy()
+    bad[-1] = np.eye(len(CLASSES))[CLASSES.index("OBEN")]          # only the nevus is wrong
+    dark = np.array(["dark(V-VI)"] * len(y))
+    a, b = (compute_metrics(y, p, dark)["by_skin_group"]["dark(V-VI)"] for p in (good, bad))
+    assert a["balanced_accuracy"] == b["balanced_accuracy"] == 1.0 and a["n_malignant"] == 10
+
+
 def test_tta_override():
     from skinex.training.config import load_config
     # "none" is the no-flip view; it once became None and crashed the final predictions
@@ -67,6 +78,8 @@ def test_balanced_subsample_keeps_rare_classes():
     df["skin_group"] = ["dark(V-VI)"] * 40 + ["light(I-II)"] * (len(df) - 40)
     sub = balanced_subsample(df, 400, seed=0, keep_skin=["dark(V-VI)"])
     assert (sub.skin_group == "dark(V-VI)").sum() == 40 and len(sub) <= 400
+    with pytest.raises(ValueError, match="leaves no room"):
+        balanced_subsample(df, 30, seed=0, keep_skin=["dark(V-VI)"])
 
 
 def test_class_weights():
@@ -114,6 +127,10 @@ def test_champion_gate():
     better = {"balanced_accuracy": 0.82, "malignant": {"sensitivity": 0.91},
               "by_skin_group": {"dark(V-VI)": {"n": 100, "balanced_accuracy": 0.71}}}
     unfair = {**better, "by_skin_group": {"dark(V-VI)": {"n": 100, "balanced_accuracy": 0.60}}}
+    cancers = {"n": 100, "balanced_accuracy": 0.71, "n_malignant": 40}
+    a = {**base, "by_skin_group": {"dark(V-VI)": {**cancers, "malignant_sensitivity": 0.9}}}
+    b = {**better, "by_skin_group": {"dark(V-VI)": {**cancers, "malignant_sensitivity": 0.8}}}
+    assert not compare(b, a)[0]                  # same group score, but misses more cancers
     assert compare(better, None)[0]
     assert compare(better, base)[0]
     assert not compare(unfair, base)[0]          # better overall, worse on dark skin
@@ -201,6 +218,7 @@ def test_train_resume_warmstart_ensemble_promote(project):
     # the smoke-test settings run_experiments.sh uses, end to end (tta=none once crashed here)
     _run(root, "scripts/train.py", "--config", cfg, "--fresh", "--set", "name=smoke_check",
          "--set", "out_dir=outputs/smoke", "--set", "epochs=1", "--set", "max_train_images=16",
+         "--set", "subsample_keep_skin=none",
          "--set", "tta=none", "--set", "log_every=20", "--set", "accum_scale=2",
          "--set", "balanced_sampling=0.5")
     assert (root / "outputs/smoke/smoke_check/preds_test.csv").exists()
@@ -470,3 +488,16 @@ def test_extend_split_keeps_base_frozen_and_blocks_copies():
     pid = dict(zip(new.path, new.patient_id))
     per_patient = added.assign(p=added.path.map(pid)).groupby("p").split.nunique()
     assert (per_patient == 1).all()              # a patient never sits in both parts
+    # a dataset that is mostly already in the base split is refused, not frozen half-empty
+    with pytest.raises(SystemExit, match="nothing written"):
+        ext.extend(base, new, bh, [("m4", 5 << 40)] * 20 + nh[20:], "test_phone", 0.2, 4, 0)
+    # a base patient or an unreadable file never enters the new parts
+    b2 = base.assign(patient_id=["p9"] + [None] * 5)
+    nh[10] = (None, None)
+    out = ext.extend(b2, new, bh, nh, "test_phone", 0.2, 4, 0)
+    assert "p9" not in set(out.iloc[6:].patient_id) and new.path[10] not in set(out.path)
+    # a frozen test part is never extended; --test-frac 0 trains on everything new
+    with pytest.raises(SystemExit, match="already has a frozen"):
+        ext.extend(out, new, bh, nh, "test_phone", 0.2, 4, 0)
+    out = ext.extend(base, new, bh, nh, "test_phone", 0.0, 4, 0)
+    assert set(out.iloc[6:].split) == {"train"}

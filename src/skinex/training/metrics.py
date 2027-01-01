@@ -16,6 +16,11 @@ def malignant_prob(probs: np.ndarray) -> np.ndarray:
     return probs[:, MAL_IDX].sum(axis=1)
 
 
+# A skin group's balanced accuracy leaves out classes with fewer images than this: the one
+# dark-skin nevus in validation once moved that score by 17 points on its own.
+MIN_CLASS_N = 5
+
+
 def compute_metrics(y: np.ndarray, probs: np.ndarray, groups: Optional[Sequence[str]] = None,
                     mal_threshold: float = 0.5) -> Dict:
     """y: (N,) class index, probs: (N, C). Classes absent from y are left out of averages."""
@@ -69,8 +74,10 @@ def compute_metrics(y: np.ndarray, probs: np.ndarray, groups: Optional[Sequence[
             if m.sum() == 0:
                 continue
             sub = compute_metrics(y[m], probs[m], None, mal_threshold)
+            sens = [v["sensitivity"] for v in sub["per_class"].values() if v["n"] >= MIN_CLASS_N]
             out["by_skin_group"][name] = {
-                "n": sub["n"], "balanced_accuracy": sub["balanced_accuracy"],
+                "n": sub["n"], "balanced_accuracy": float(np.mean(sens)) if sens else None,
+                "n_malignant": sub["malignant"]["n_malignant"],
                 "malignant_sensitivity": sub["malignant"]["sensitivity"],
                 "malignant_specificity": sub["malignant"]["specificity"],
             }

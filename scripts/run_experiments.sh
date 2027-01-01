@@ -69,7 +69,7 @@ train_model() {  # <config> <gpu>
 smoke() {  # <config> <gpu> <tag>
   train_one "$3" "$2" "outputs/smoke/$3" --config "configs/train/$1.yaml" --fresh \
     --set "name=$3" --set out_dir=outputs/smoke --set epochs=1 \
-    --set max_train_images=2000 --set tta=none --set log_every=20
+    --set max_train_images=2000 --set subsample_keep_skin=none --set tta=none --set log_every=20
 }
 
 if [ "${#PENDING[@]}" -gt 0 ] && [ "${SMOKE:-1}" = 1 ]; then
