@@ -29,42 +29,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from sklearn.model_selection import StratifiedGroupKFold  # noqa: E402
 
-from skinex.data.dedup import assign_groups, hash_images, near_duplicate_pairs  # noqa: E402
+from skinex.data.dedup import assign_groups, cached_hashes, find_copies, hash_images  # noqa: E402
 from skinex.data.taxonomy import CLASSES, EVAL_PARTS  # noqa: E402
-
-
-def base_hashes(paths, cache_f: Path):
-    """(md5, phash int) for every base image: from step 4's cache, hashing any missing."""
-    known = {}
-    if cache_f.exists():
-        c = pd.read_csv(cache_f, dtype=str)
-        known = {p: (m, int(h, 16) if isinstance(h, str) else None)
-                 for p, m, h in zip(c.path, c.md5, c.phash)}
-    missing = [p for p in paths if p not in known]
-    if missing:
-        print(f"hashing {len(missing):,} base images not in {cache_f.name}")
-        known.update(zip(missing, hash_images([str(ROOT / p) for p in missing])))
-    return [known[p] for p in paths]
-
-
-def find_copies(base: pd.DataFrame, new: pd.DataFrame, base_h, new_h,
-                max_dist: int) -> pd.DataFrame:
-    """Closest base image of every new image that copies one: columns new, base (row
-    numbers) and bits (pHash distance, -1 = identical pixels)."""
-    nb = len(base)
-    best = {}
-    first = {}
-    for i, (m, _) in enumerate(base_h):
-        if isinstance(m, str):
-            first.setdefault(m, i)
-    for k, (m, _) in enumerate(new_h):
-        if m in first:
-            best[k] = (-1, first[m])
-    for i, j, d in near_duplicate_pairs([h[1] for h in base_h] + [h[1] for h in new_h], max_dist):
-        if i < nb <= j:                               # one base, one new (i < j always)
-            best[j - nb] = min(best.get(j - nb, (99, 0)), (d, i))
-    return pd.DataFrame([(k, b, d) for k, (d, b) in sorted(best.items())],
-                        columns=["new", "base", "bits"])
 
 
 def describe_copies(base: pd.DataFrame, new: pd.DataFrame, cp: pd.DataFrame) -> str:
@@ -101,7 +67,7 @@ def extend(base: pd.DataFrame, new: pd.DataFrame, base_h, new_h, test_part: str,
     new = new[usable].reset_index(drop=True)
     new_h = [h for h, ok in zip(new_h, usable) if ok]   # keep hashes aligned with the rows
 
-    cp = find_copies(base, new, base_h, new_h, max_dist)
+    cp = find_copies(base_h, new_h, max_dist)
     bad = new.index.isin(cp.new)
     if len(cp):
         print(f"{len(cp):,} of {len(new):,} new images copy a base image:\n"
@@ -155,7 +121,7 @@ def main() -> None:
     base = pd.read_csv(ROOT / a.base, low_memory=False)
     new = pd.read_csv(ROOT / a.add, low_memory=False)
     new = new[new.role == "train"]
-    bh = base_hashes(base.path.tolist(), ROOT / "data/processed/hash_cache.csv")
+    bh = cached_hashes(base.path.tolist(), ROOT)
     nh = hash_images([str(ROOT / p) for p in new.path])
     res = extend(base, new.reset_index(drop=True), bh, nh, a.test_part, a.test_frac,
                  a.max_dist, a.seed, a.max_drop)

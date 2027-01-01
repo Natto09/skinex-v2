@@ -501,3 +501,34 @@ def test_extend_split_keeps_base_frozen_and_blocks_copies():
         ext.extend(out, new, bh, nh, "test_phone", 0.2, 4, 0)
     out = ext.extend(base, new, bh, nh, "test_phone", 0.0, 4, 0)
     assert set(out.iloc[6:].split) == {"train"}
+
+
+def test_phone_subset_scores_only_unseen_patients(tmp_path):
+    """Phone photos are found through their hash; a patient also in train is left out."""
+    rng = np.random.default_rng(0)
+    img = tmp_path / "img"
+    img.mkdir()
+    split, phone = [], []
+    for i in range(12):
+        im = Image.fromarray(rng.integers(0, 255, (8, 8, 3), dtype=np.uint8)).resize((64, 64))
+        im.save(img / f"s{i}.png")
+        im.save(img / f"p{i}.png")
+        lab = ["BCC", "NV"][i % 2]
+        split.append({"path": str(img / f"s{i}.png"), "label": lab, "fold": -1,
+                      "split": "train" if i < 4 else "test"})
+        phone.append({"path": str(img / f"p{i}.png"), "label": lab,
+                      "patient_id": "pad_0" if i in (0, 4) else f"pad_{i}"})   # 0 train, 4 test
+    pd.DataFrame(split).to_csv(tmp_path / "split.csv", index=False)
+    pd.DataFrame(phone).to_csv(tmp_path / "phone.csv", index=False)
+    d = pd.DataFrame(split)
+    d = d[d.split == "test"].assign(y=lambda x: x.label.map(CLASSES.index), skin_group="unknown")
+    for c in CLASSES:
+        d[f"p_{c}"] = (d.label == c).astype(float)
+    d.to_csv(tmp_path / "preds_test.csv", index=False)
+    (tmp_path / "operating_point.json").write_text(json.dumps({"score": "classes", "threshold": 0.5}))
+    r = subprocess.run([sys.executable, str(REPO / "scripts/phone_subset.py"), str(tmp_path),
+                        "--split", str(tmp_path / "split.csv"), "--phone", str(tmp_path / "phone.csv"),
+                        "--report", str(tmp_path / "r.md")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "train and test: **1**, which touches 1 of 8" in r.stdout, r.stdout
+    assert "never seen in training: 7 images" in r.stdout and "(3/3, 95% CI 44–100%)" in r.stdout

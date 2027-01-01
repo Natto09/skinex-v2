@@ -109,10 +109,11 @@
   fold -1 (never validation, so val scores stay comparable). Every evaluation script
   scores the parts in `taxonomy.EVAL_PARTS`. Runs on split_v2 set `split:
   data/splits/split_v2.csv`.
-  **Open (2027-01-01):** 2,272 of 2,298 PAD-UFES-20 images matched a base image, so the
-  first split_v2 (26 new images) must not be used. Either the images are already in ISIC
-  or the 4-bit rule is too loose for these photos; step 7 now prints the evidence and
-  writes nothing when more than 20% would be dropped. Decide from that table.
+  **PAD-UFES-20 is already in ISIC** (found 2027-01-01): 2,272 of 2,298 images match an
+  ISIC image (1,968 at 0 bits, all with the same label; 1,910 in train folds, 362 in
+  test). It adds no data, so there is no split_v2. `scripts/phone_subset.py <ensemble>`
+  scores those smartphone test images and uses PAD's patient ids to check for patients
+  in both train and test. Before downloading any "new" dataset, check it is not in ISIC.
 * **Round 3 result** (2026-12-30, `*_e12_n30k`): val score up slightly for all four models
   (swinv2 0.7753, eva02 0.7714, convnextv2 0.7681, effnetv2 0.7589; best ensemble
   `ensemble_20261230` 0.7873, was 0.7845; `ens_full` 0.7689).

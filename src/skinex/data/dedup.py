@@ -26,7 +26,10 @@ from __future__ import annotations
 import hashlib
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import pandas as pd
 
 
 MAX_BUCKET = 5000
@@ -150,3 +153,37 @@ def assign_groups(n: int, md5s: Sequence[Optional[str]], phashes: Sequence[Optio
     eroots: Dict[object, int] = {}
     exacts = [eroots.setdefault(exact.find(i), len(eroots)) for i in range(n)]
     return groups, exacts
+
+
+def cached_hashes(paths: Sequence[str], root: Path) -> List[Tuple[Optional[str], Optional[int]]]:
+    """(md5, phash int) per image path (relative to root): from step 4's cache, hashing any missing."""
+    cache_f = root / "data/processed/hash_cache.csv"
+    known = {}
+    if cache_f.exists():
+        c = pd.read_csv(cache_f, dtype=str)
+        known = {p: (m, int(h, 16) if isinstance(h, str) else None)
+                 for p, m, h in zip(c.path, c.md5, c.phash)}
+    missing = [p for p in paths if p not in known]
+    if missing:
+        print(f"hashing {len(missing):,} images not in {cache_f.name}")
+        known.update(zip(missing, hash_images([str(root / p) for p in missing])))
+    return [known[p] for p in paths]
+
+
+def find_copies(base_h: Sequence[tuple], new_h: Sequence[tuple], max_dist: int) -> pd.DataFrame:
+    """Closest base image of every new image that copies one: columns new, base (row
+    numbers) and bits (pHash distance, -1 = identical pixels)."""
+    nb = len(base_h)
+    best = {}
+    first = {}
+    for i, (m, _) in enumerate(base_h):
+        if isinstance(m, str):
+            first.setdefault(m, i)
+    for k, (m, _) in enumerate(new_h):
+        if m in first:
+            best[k] = (-1, first[m])
+    for i, j, d in near_duplicate_pairs([h[1] for h in base_h] + [h[1] for h in new_h], max_dist):
+        if i < nb <= j:                               # one base, one new (i < j always)
+            best[j - nb] = min(best.get(j - nb, (99, 0)), (d, i))
+    return pd.DataFrame([(k, b, d) for k, (d, b) in sorted(best.items())],
+                        columns=["new", "base", "bits"])
