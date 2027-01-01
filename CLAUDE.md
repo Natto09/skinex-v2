@@ -138,5 +138,6 @@
   validation specificity at 95% sensitivity, not only on the selection score.
 * **Smartphone photos** (2027-01-01, 362 PAD images in test, no patient shared with
   train): `ensemble_20261230` catches 178/190 cancers (93.7%, CI 89-96%), specificity
-  73.3% (CI 66-79%), AUC 0.947. Same source as some training images, so this is not an
+  73.3% (CI 66-79%), AUC 0.947; `ens_full`
+  184/190 (96.8%, CI 93-99%), specificity 69.8% (CI 63-76%), AUC 0.948. Same source as some training images, so this is not an
   external test; MEL (10) and SCC (30) are too few for a per-class claim.
