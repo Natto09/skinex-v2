@@ -47,7 +47,9 @@ def base_hashes(paths, cache_f: Path):
 
 def extend(base: pd.DataFrame, new: pd.DataFrame, base_h, new_h, test_part: str,
            test_frac: float, max_dist: int, seed: int) -> pd.DataFrame:
-    new = new[new.label.isin(CLASSES) & ~new.path.isin(set(base.path))].reset_index(drop=True)
+    usable = (new.label.isin(CLASSES) & ~new.path.isin(set(base.path))).to_numpy()
+    new = new[usable].reset_index(drop=True)
+    new_h = [h for h, ok in zip(new_h, usable) if ok]   # keep hashes aligned with the rows
     nb = len(base)
     md5s = [h[0] for h in base_h] + [h[0] for h in new_h]
     phs = [h[1] for h in base_h] + [h[1] for h in new_h]

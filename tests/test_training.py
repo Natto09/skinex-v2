@@ -457,6 +457,10 @@ def test_extend_split_keeps_base_frozen_and_blocks_copies():
     nh = [(f"x{i}", int(rng.integers(0, 2**63))) for i in range(n)]
     nh[0] = ("m4", 123)                          # exact copy of a base test image
     nh[1] = ("y1", (5 << 40) | 1)                # 1 bit from base image 4
+    # an unlabelled row in front must not shift the hashes of the rows after it
+    new = pd.concat([pd.DataFrame({"path": ["u.png"], "label": [None], "lesion_id": ["u"],
+                                   "patient_id": ["u"]}), new], ignore_index=True)
+    nh = [("u", int(rng.integers(0, 2**63)))] + nh
     out = ext.extend(base, new, bh, nh, "test_phone", 0.2, 4, 0)
     pd.testing.assert_frame_equal(out.iloc[:6].reset_index(drop=True)[base.columns],
                                   base, check_dtype=False)

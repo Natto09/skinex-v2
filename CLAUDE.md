@@ -112,3 +112,11 @@
   fold -1 (never validation, so val scores stay comparable). Every evaluation script
   scores the parts in `taxonomy.EVAL_PARTS`. Runs on split_v2 set `split:
   data/splits/split_v2.csv`.
+* **Round 3 result** (2026-12-30, `*_e12_n30k`): val score up slightly for all four models
+  (swinv2 0.7753, eva02 0.7714, convnextv2 0.7681, effnetv2 0.7589; best ensemble 0.7873,
+  was 0.7845), but dark-skin balanced accuracy stayed at 61-68% (full data 80-85%).
+  Keeping every dark-skin image did NOT fix the gap, so its cause is still unknown: check
+  the per-class dark-skin counts before building on it. `ens_full` stays the main model.
+* **Test set use** (noted 2027-01-01): test has been scored several times (screening,
+  ens_full, ens_all, class bias), so it is no longer a one-time measurement; say so when
+  reporting. Never compare our numbers with other devices' as if on the same patients.
