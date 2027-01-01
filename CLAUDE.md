@@ -131,3 +131,12 @@
   enough (ease of use and privacy). Do not propose metadata inputs again. Next round
   instead: larger image models (`swinv2_large_384`, `convnextv2_large_384`) with the
   round 3 recipe (`EPOCHS=12 MAX_TRAIN=30000`), judged on validation.
+* **Two ensembles, two strengths** (2027-01-01, validation): at 95% cancer sensitivity
+  `ens_full` has the better screening score (AUC 0.966, specificity 83.5%) than
+  `ensemble_20261230` (0.962, 81.3%), which is better at naming the disease (selection score 0.7873 vs
+  0.7689). Keep `ens_full` for the "see a doctor" decision until something beats it on
+  validation specificity at 95% sensitivity, not only on the selection score.
+* **Smartphone photos** (2027-01-01, 362 PAD images in test, no patient shared with
+  train): `ensemble_20261230` catches 178/190 cancers (93.7%, CI 89-96%), specificity
+  73.3% (CI 66-79%), AUC 0.947. Same source as some training images, so this is not an
+  external test; MEL (10) and SCC (30) are too few for a per-class claim.
