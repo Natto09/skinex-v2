@@ -532,3 +532,12 @@ def test_phone_subset_scores_only_unseen_patients(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "train and test: **1**, which touches 1 of 8" in r.stdout, r.stdout
     assert "never seen in training: 7 images" in r.stdout and "(3/3, 95% CI 44–100%)" in r.stdout
+
+
+def test_large_model_configs_match_the_base_effective_batch():
+    import timm
+    from skinex.training.config import load_config
+    for n in ("swinv2", "convnextv2"):
+        big, base = (load_config(str(REPO / f"configs/train/{n}_{s}_384.yaml")) for s in ("large", "base"))
+        assert big.name == f"{n}_large_384" and timm.is_model_pretrained(big.model)
+        assert big.batch_size * big.grad_accum == base.batch_size * base.grad_accum

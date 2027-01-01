@@ -1,0 +1,10 @@
+# Swin V2 Large, ImageNet-22k (needs img_size 384 exactly). Same effective batch as the base
+# model, half the images per step so that it fits in 16 GB.
+name: swinv2_large_384
+model: swinv2_large_window12to24_192to384.ms_in22k_ft_in1k
+img_size: 384
+batch_size: 8
+grad_accum: 4
+grad_checkpointing: true
+lr: 5.0e-5
+drop_path: 0.2

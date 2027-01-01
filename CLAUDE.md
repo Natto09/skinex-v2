@@ -126,3 +126,8 @@
 * **Test set use** (noted 2027-01-01): test has been scored several times (screening,
   ens_full, ens_all, class bias), so it is no longer a one-time measurement; say so when
   reporting. Never compare our numbers with other devices' as if on the same patients.
+* **Image only, no patient data** (user decision 2027-01-01): the app never asks for age,
+  sex or other personal details, and the model never needs them: taking a photo must be
+  enough (ease of use and privacy). Do not propose metadata inputs again. Next round
+  instead: larger image models (`swinv2_large_384`, `convnextv2_large_384`) with the
+  round 3 recipe (`EPOCHS=12 MAX_TRAIN=30000`), judged on validation.

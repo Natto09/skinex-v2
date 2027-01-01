@@ -1,0 +1,10 @@
+# ConvNeXt V2 Large, ImageNet-22k. Same effective batch as the base
+# model, half the images per step so that it fits in 16 GB.
+name: convnextv2_large_384
+model: convnextv2_large.fcmae_ft_in22k_in1k_384
+img_size: 384
+batch_size: 8
+grad_accum: 4
+grad_checkpointing: true
+lr: 1.0e-4
+drop_path: 0.3
